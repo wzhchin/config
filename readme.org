@@ -22,6 +22,9 @@
 
      *On Windows*, I use =Win+s= to start app and taskbar(with [[https://github.com/zhongyang219/TrafficMonitor][Traffic Monitor]]) as the status bar.
 
+** Agents
+   I use Antigravity-cli, Grok-Build, Codex-cli, Claude-Code and Pi-Agent in my daily life.
+
 ** Terminal
    *On GNU/Linux*, I use foot as my main terminal emulator, because it is fast, lightweight and /without/ GPU acceleration.
 
@@ -40,10 +43,27 @@
    - =fzf=, fast and fuzzy filter.
    - =git-filter-repo=, git repo reshape tool.
    - =dufs=, simple file server.
-   - [[https://github.com/darkhz/bluetuith][bluetuith]],  A TUI bluetooth manager for Linux.
+   - +[[https://github.com/darkhz/bluetuith][bluetuith]],  A TUI bluetooth manager for Linux.+
    - [[https://github.com/aeghn/restop][restop]], key an eye on the resource, TUI version
 
    And I have wrote some bash scripts to make life easy, e.g, my dotfiles is orginized by =dfs=, =dfm=.
+
+** Emacs
+
+   I use emacs for some text writing and script editing. (I alse like vim, +but I'm not evil+, I'm evil now!).
+
+   I just use emacs in the terminal since this year.
+
+   Great Emacs Plugins:
+   - *Org-mode*: outlined text editor, life orginazer.
+   - *Magit*: git, with Magic.
+   - *Dired*: What, GNU/ls has a argument for you?
+   - *vundo*: undo tree.
+   - *comment-dwim-2*: comment you code easily.
+   - *org-static-blog*: static blog generator in pure elisp.
+
+   /Make Emacs Great Again/.
+
 
 ** Browser
    [[file:_docs/preview/browser.png]]
@@ -59,23 +79,8 @@
    - *[[https://github.com/fishjar/kiss-translator][kiss-translator]]*: A simple, open source bilingual translation extension & Greasemonkey script
    - *[[https://github.com/simov/markdown-viewer#table-of-contents][markdown-viewer]]*:  Markdown Viewer / Browser Extension 
 
-** Emacs
-   [[file:_docs/preview/emacs.png]]
-
-   I use emacs for some text writing and script editing. (I alse like vim, but I'm not evil).
-
-   Great Emacs Plugins:
-   - *Org-mode*: outlined text editor, life orginazer.
-   - *Magit*: git, with Magic.
-   - *Dired*: What, GNU/ls has a argument for you?
-   - *vundo*: undo tree.
-   - *comment-dwim-2*: comment you code easily.
-   - *org-static-blog*: static blog generator in pure elisp.
-
-   /Make Emacs Great Again/.
-
 ** VS Code
-   Very common, I use VS Code for web/remote developing.
+   +Very common, I use VS Code for web/remote developing.+ I didn't use VS Code now.
 
    Great Plugins:
    - *Remote - SSH*: Remote Development.
@@ -100,8 +105,8 @@
    #+end_src
 
 ** Develop Tools
-   - *DBeaver*: open source database manager.
-   - *JetBrain Idea*: Java IDE.
+   - +*DBeaver*: open source database manager.+ Very old, try dbx.
+   - +*JetBrain Idea*: Java IDE.+ Read code in emacs now.
 
 ** Other apps
    - *[[https://github.com/zhongyang219/MusicPlayer2/][MusicPlayer2]]*: Music Player. ~win~

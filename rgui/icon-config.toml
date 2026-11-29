@@ -5,7 +5,6 @@ paths = [
 ]
 
 [alias]
-app-launcher = ["org.codeberg.wangzh.rglauncher"]
 
 code = [
   "chrome-obcppbejhdfcplncjdlmagmpfjhmipii-Default",
