@@ -7,6 +7,7 @@ size or modification time differs from the copy already at the destination.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -18,7 +19,7 @@ import urllib.parse
 from pathlib import Path
 
 
-TOOLS = ("grok", "codex", "claude", "antigravity")
+TOOLS = ("grok", "codex", "claude", "antigravity", "pi", "dsh", "zcode")
 UUID_NAME = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -58,6 +59,8 @@ def main(argv: list[str]) -> int:
         *_claude_jobs(root, destination),
         *_codex_jobs(root, destination),
         *_antigravity_jobs(root, destination),
+        *_pi_jobs(root, destination),
+        *_dsh_jobs(root, destination),
     ]
     counts = {tool: {"copied": 0, "skipped": 0} for tool in TOOLS}
     seen: set[Path] = set()
@@ -71,6 +74,10 @@ def main(argv: list[str]) -> int:
                 counts[tool]["copied"] += 1
             else:
                 counts[tool]["skipped"] += 1
+
+    zcode = _zcode_sync(root, destination)
+    if zcode is not None:
+        counts["zcode"][zcode] += 1
 
     for tool in TOOLS:
         copied = counts[tool]["copied"]
@@ -166,6 +173,24 @@ def _codex_home() -> Path:
 
 def _gemini_home() -> Path:
     return Path(os.environ.get("GEMINI_HOME", Path.home() / ".gemini")).expanduser()
+
+
+def _pi_home() -> Path:
+    return Path(
+        os.environ.get("PI_CODING_AGENT_DIR", Path.home() / ".pi" / "agent")
+    ).expanduser()
+
+
+def _dsh_home() -> Path:
+    return Path(os.environ.get("DSH_HOME", Path.home() / ".dsh")).expanduser()
+
+
+def _read_json_object(path: Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _grok_jobs(root: Path, destination: Path) -> list[tuple[str, list[tuple[Path, Path]]]]:
@@ -472,6 +497,282 @@ def _antigravity_jobs(root: Path, destination: Path) -> list[tuple[str, list[tup
         finally:
             connection.close()
     return jobs
+
+
+def _pi_sessions_dir(root: Path) -> Path:
+    configured = os.environ.get("PI_CODING_AGENT_SESSION_DIR")
+    if configured:
+        return Path(configured).expanduser()
+    for settings in (root / ".pi" / "settings.json", _pi_home() / "settings.json"):
+        data = _read_json_object(settings)
+        if data is None:
+            continue
+        value = data.get("sessionDir")
+        if not isinstance(value, str) or not value.strip():
+            continue
+        path = Path(value).expanduser()
+        return path if path.is_absolute() else root / path
+    return _pi_home() / "sessions"
+
+
+def _first_json_record(path: Path) -> dict | None:
+    """Read the first JSONL record, decompressing zstd when needed."""
+    if path.name.endswith((".jsonl.zstd", ".jsonl.zst")):
+        if shutil.which("zstd") is None:
+            return None
+        try:
+            process = subprocess.Popen(
+                ["zstd", "-dc", str(path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return None
+        try:
+            if process.stdout is None:
+                return None
+            line = process.stdout.readline()
+        finally:
+            try:
+                process.kill()
+            except OSError:
+                pass
+            process.wait()
+    else:
+        try:
+            with path.open("rb") as handle:
+                line = handle.readline()
+        except OSError:
+            return None
+    try:
+        record = json.loads(line.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def _session_cwd(path: Path) -> str | None:
+    record = _first_json_record(path)
+    if record is None or record.get("type") != "session":
+        return None
+    cwd = record.get("cwd")
+    return cwd if isinstance(cwd, str) and cwd else None
+
+
+def _pi_jobs(root: Path, destination: Path) -> list[tuple[str, list[tuple[Path, Path]]]]:
+    sessions = _pi_sessions_dir(root)
+    if not sessions.is_dir() or sessions.is_symlink():
+        return []
+    collected: list[tuple[Path, Path]] = []
+    for path in _regular_files(sessions):
+        if path.suffix != ".jsonl":
+            continue
+        cwd = _session_cwd(path)
+        if cwd is None or not _under(cwd, root):
+            continue
+        try:
+            relative = path.relative_to(sessions)
+        except ValueError:
+            relative = Path(path.name)
+        collected.append((path, destination / "pi" / relative))
+    return [("pi", collected)] if collected else []
+
+
+def _dsh_jobs(root: Path, destination: Path) -> list[tuple[str, list[tuple[Path, Path]]]]:
+    sessions = _dsh_home() / "sessions"
+    if not sessions.is_dir() or sessions.is_symlink():
+        return []
+    collected: list[tuple[Path, Path]] = []
+    for path in _regular_files(sessions):
+        if not path.name.endswith((".jsonl", ".jsonl.zstd", ".jsonl.zst")):
+            continue
+        cwd = _session_cwd(path)
+        if cwd is None or not _under(cwd, root):
+            continue
+        collected.append((path, destination / "dsh" / path.relative_to(sessions)))
+    return [("dsh", collected)] if collected else []
+
+
+def _zcode_settings_path() -> Path:
+    configured = os.environ.get("ZCODE_CLI_SETTINGS_FILE")
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / ".zcode" / "cli" / "setting.json"
+
+
+def _zcode_session_database(root: Path) -> Path | None:
+    configured = os.environ.get("ZCODE_SESSION_DB_PATH") or os.environ.get(
+        "ZCODE_SESSION_DB"
+    )
+    if configured:
+        return Path(configured).expanduser()
+    data = _read_json_object(_zcode_settings_path())
+    if data is not None:
+        storage = data.get("storage")
+        if isinstance(storage, dict):
+            value = storage.get("sessionDbPath")
+            if isinstance(value, str) and value.strip():
+                path = Path(value).expanduser()
+                return path if path.is_absolute() else root / path
+    return Path.home() / ".zcode" / "cli" / "db" / "db.sqlite"
+
+
+def _sqlite_columns(connection: sqlite3.Connection, table: str) -> list[str]:
+    quoted = table.replace('"', '""')
+    return [str(row[1]) for row in connection.execute(f'pragma table_info("{quoted}")')]
+
+
+def _sqlite_quote(value: str) -> str:
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _zcode_filter_snapshot(connection: sqlite3.Connection, root: Path) -> bool:
+    """Keep only sessions whose workspace lies under root, then compact the file."""
+    tables = [
+        str(row[0])
+        for row in connection.execute(
+            "select name from sqlite_master "
+            "where type = 'table' and name not like 'sqlite_%'"
+        )
+    ]
+    if "session" not in tables:
+        return False
+    session_columns = _sqlite_columns(connection, "session")
+    if "directory" not in session_columns:
+        return False
+    selected = ["id", "directory"]
+    if "path" in session_columns:
+        selected.append("path")
+    query = "select " + ", ".join(_sqlite_quote(name) for name in selected) + ' from "session"'
+    keep: set[str] = set()
+    for row in connection.execute(query):
+        session_id = row[0]
+        if not isinstance(session_id, str):
+            continue
+        if any(isinstance(value, str) and _under(value, root) for value in row[1:]):
+            keep.add(session_id)
+    if not keep:
+        return False
+
+    connection.execute("pragma foreign_keys = on")
+    connection.execute("pragma secure_delete = on")
+    connection.execute("create temp table _keep_session(id text primary key)")
+    connection.executemany(
+        "insert or ignore into _keep_session(id) values (?)",
+        ((session_id,) for session_id in keep),
+    )
+    for table in tables:
+        if table == "session":
+            continue
+        columns = _sqlite_columns(connection, table)
+        quoted_table = _sqlite_quote(table)
+        for column in columns:
+            if column != "session_id" and not column.endswith("_session_id"):
+                continue
+            quoted_column = _sqlite_quote(column)
+            connection.execute(
+                f"delete from {quoted_table} "
+                f"where {quoted_column} is not null "
+                f"and {quoted_column} not in (select id from _keep_session)"
+            )
+        if "cwd" in columns and "parent_session_id" in columns:
+            pragma = connection.execute(f"pragma table_info({quoted_table})").fetchall()
+            primary_key = next((str(row[1]) for row in pragma if row[5]), None)
+            if primary_key is not None:
+                quoted_key = _sqlite_quote(primary_key)
+                rows = connection.execute(
+                    f"select {quoted_key}, cwd, parent_session_id from {quoted_table} "
+                    "where cwd is not null"
+                ).fetchall()
+                for key, cwd, parent in rows:
+                    if parent in keep:
+                        continue
+                    if not isinstance(cwd, str) or not _under(cwd, root):
+                        connection.execute(
+                            f"delete from {quoted_table} where {quoted_key} = ?",
+                            (key,),
+                        )
+    connection.execute('delete from "session" where id not in (select id from _keep_session)')
+
+    for table in tables:
+        if table == "session":
+            continue
+        columns = _sqlite_columns(connection, table)
+        if "project_id" not in columns:
+            continue
+        quoted_table = _sqlite_quote(table)
+        connection.execute(
+            f"delete from {quoted_table} "
+            "where project_id is not null "
+            'and project_id not in (select distinct project_id from "session")'
+        )
+
+    connection.commit()
+    connection.execute("pragma journal_mode = delete")
+    connection.execute("vacuum")
+    result = connection.execute("pragma integrity_check").fetchone()
+    return bool(result and result[0] == "ok")
+
+
+def _file_digest(path: Path) -> bytes:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.digest()
+
+
+def _zcode_sync(root: Path, destination: Path) -> str | None:
+    database = _zcode_session_database(root)
+    if database is None or database.is_symlink() or not database.is_file():
+        return None
+    target = destination / "zcode" / "db.sqlite"
+    if target.exists() and (target.is_symlink() or not target.is_file()):
+        print(f"copy-sessions: destination is not a file: {target}", file=sys.stderr)
+        return None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        temporary.unlink(missing_ok=True)
+        source = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    except (OSError, sqlite3.Error):
+        return None
+    try:
+        destination_connection = sqlite3.connect(temporary)
+    except sqlite3.Error:
+        source.close()
+        temporary.unlink(missing_ok=True)
+        return None
+    ok = False
+    try:
+        source.backup(destination_connection)
+        ok = _zcode_filter_snapshot(destination_connection, root)
+    except sqlite3.Error:
+        ok = False
+    finally:
+        destination_connection.close()
+        source.close()
+    if not ok:
+        temporary.unlink(missing_ok=True)
+        try:
+            target.parent.rmdir()
+        except OSError:
+            pass
+        return None
+
+    if target.exists():
+        try:
+            if _file_digest(temporary) == _file_digest(target):
+                temporary.unlink(missing_ok=True)
+                return "skipped"
+        except OSError:
+            pass
+    try:
+        os.replace(temporary, target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
+    return "copied"
 
 
 if __name__ == "__main__":
