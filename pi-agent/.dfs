@@ -12,7 +12,7 @@ set -eu
 # warn: warn
 # warn2: warn2
 # error: error
-# error2: error2
+# error2: error2 
 # die: die
 # ask: ask for prompt, and return the value
 # git_managed: check if current dir is in git managed
@@ -27,7 +27,7 @@ set -eu
 # File to store and restore.
 
 store() {
-    warn "store not implement, $PWD"
+    pi list | grep -v 'User packages:' | grep -v '.pi/agent/npm' | sed 's/^[ ]*//g' > plugins.txt
 }
 
 restore() {
