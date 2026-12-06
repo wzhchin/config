@@ -1,8 +1,82 @@
-#!/usr/bin/env bash
+#!/usr/bin/env -S uvx --python 3.14 --from pikaur python
+"""Run pikaur with a proxy armed on retry.
 
-cat /etc/os-release | grep 'Arch Linux' &>/dev/null || {
-  echo "Not Arch"
-exit 1
-}
+When pikaur asks "Do you want to retry?" after a failed download and the
+answer is yes, the proxy (taken from $CHIN_HTTP_PROXY, fallback
+http://127.0.0.1:7890) is exported into the environment, so the retried
+download — whether it is a git clone, makepkg/pacman subprocess or pikaur's
+own urllib request — goes through the proxy. First attempts stay direct.
+"""
 
-uvx --python 3.14 pikaur "$@"
+import os
+import sys
+import urllib.request
+
+PROXY_FALLBACK = "http://127.0.0.1:7890"
+RETRY_TEXT_SRC = "Do you want to retry?"
+_armed = False
+
+
+def arm_proxy() -> None:
+    """Point env vars at the proxy so subsequent downloads (in this process
+    and its children) use it, and drop urllib's cached opener so the next
+    urlopen re-reads the proxy env."""
+    global _armed
+    if _armed:
+        return
+    _armed = True
+    proxy = os.environ.get("CHIN_HTTP_PROXY") or PROXY_FALLBACK
+    for name in (
+        "http_proxy", "https_proxy", "all_proxy",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+    ):
+        os.environ[name] = proxy
+    # urllib installs a module-global opener on first use; reset it so the
+    # retried request picks up the new env vars.
+    urllib.request._opener = None  # noqa: SLF001
+    print(f"pik: retrying with proxy {proxy}", file=sys.stderr)
+
+
+def patch_pikaur() -> None:
+    from pikaur import prompt
+    from pikaur.i18n import translate
+
+    orig_ask_to_continue = prompt.ask_to_continue
+
+    def ask_to_continue(text=None, *, default_yes=True):
+        answer = orig_ask_to_continue(text=text, default_yes=default_yes)
+        # translate() is evaluated at call time, after pikaur has
+        # initialized the locale, so the comparison also works under a
+        # non-English LANG.
+        if answer and text == translate(RETRY_TEXT_SRC):
+            arm_proxy()
+        return answer
+
+    prompt.ask_to_continue = ask_to_continue
+    # pikaur/urllib_helper.py does `from .prompt import ask_to_continue`,
+    # so its namespace still binds the original function — patch it too.
+    import pikaur.urllib_helper as urllib_helper
+    urllib_helper.ask_to_continue = ask_to_continue
+
+
+def run() -> None:
+    try:
+        patch_pikaur()
+    except Exception as exc:  # noqa: BLE001 — shim must never break pikaur
+        print(
+            f"pik: could not patch retry prompt ({exc!r}); "
+            "proxy-on-retry disabled",
+            file=sys.stderr,
+        )
+    from pikaur.main import main
+    main()
+
+
+if __name__ == "__main__":
+    try:
+        with open("/etc/os-release", encoding="utf-8") as osr:
+            if "Arch Linux" not in osr.read():
+                sys.exit("Not Arch")
+    except OSError as exc:
+        sys.exit(f"Not Arch: {exc}")
+    run()
