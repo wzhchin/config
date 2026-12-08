@@ -12,7 +12,7 @@ set -eu
 # warn: warn
 # warn2: warn2
 # error: error
-# error2: error2 
+# error2: error2
 # die: die
 # ask: ask for prompt, and return the value
 # git_managed: check if current dir is in git managed
@@ -35,4 +35,8 @@ restore() {
         pi install "$line"
     done
 
+    cd "$DFS_DIR"/extensions/
+    for i in *; do
+        kmap "$DFS_DIR"/extensions/"$i" "$HOME/.pi/agent/extensions/$i"
+    done
 }
