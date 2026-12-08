@@ -37,7 +37,7 @@ restore() {
         "$HOME/.claude"
         "$HOME/.codex"
         "$HOME/.grok"
-        "$HOME/.pi"
+        "$HOME/.pi/agent"
     )
 
     for app in "${apps[@]}"; do
@@ -52,5 +52,4 @@ restore() {
         kmap "RULES.md" "$app/AGENTS.md"
     done
     kmap "RULES.md" "$HOME/.claude/CLAUDE.md"
-    kmap "RULES.md" "$HOME/.pi/agent/AGENTS.md"
 }
