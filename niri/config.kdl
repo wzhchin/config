@@ -397,6 +397,12 @@ window-rule {
 }
 
 window-rule {
+    match app-id=r#"^org.codeberg.wangzh.rglauncher$"#
+    open-floating true
+}
+
+
+window-rule {
     match app-id=r#"^emacs$"#
 
     background-effect {
