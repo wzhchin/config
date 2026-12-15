@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+STA_IF="wlp2s0"
+AP_IF="ap0"
+AP_MAC="3a:d5:7a:f8:ac:e3"
+SSID="Chin5G"
+
+PASS_ENTRY="${HOTSPOT_PASS_ENTRY:-wifi/chin5g}"
+CONF="/etc/hostapd/hotspot-5g.conf"
+PID_HOSTAPD="/run/hostapd-ap0.pid"
+PID_DNSMASQ="/run/dnsmasq-ap0.pid"
+AP_ADDR="192.168.227.1/24"
+DHCP_RANGE="192.168.227.10,192.168.227.100,12h"
+
+msg()  { printf "\033[32m==> %s %s\033[0m\n" "$(date +%H:%M:%S)" "$*"; }
+warn() { printf "\033[33m==> %s %s\033[0m\n" "$(date +%H:%M:%S)" "$*" >&2; }
+error(){ printf "\033[31m==> %s %s\033[0m\n" "$(date +%H:%M:%S)" "$*" >&2; }
+die()  { error "$@"; exit 1; }
+
+_need_user() {
+    [[ ${EUID} -ne 0 ]] || die "不要 sudo 整个脚本。直接执行：$0 ${1:-start}"
+}
+
+_need_cmds() {
+    local cmd
+    for cmd in sudo iw ip nmcli hostapd dnsmasq nft sysctl pass; do
+        command -v "$cmd" >/dev/null || die "缺少命令：$cmd"
+    done
+}
+
+_sta_channel() {
+    local freq channel
+    freq="$(iw dev "$STA_IF" link | awk '/freq:/{print $2; exit}')"
+    [[ -n $freq ]] || die "$STA_IF 没有连着上游，读不到频率"
+    channel="$(awk -v freq="$freq" 'BEGIN { printf "%d", (freq - 5000) / 5 }')"
+    printf '%s\n' "$channel"
+}
+
+_write_conf() {
+    local channel="$1"
+    local passphrase
+    passphrase="$(pass show "$PASS_ENTRY" | awk 'NR==1 { print; exit }')"
+    [[ -n $passphrase ]] || die "pass 条目 $PASS_ENTRY 是空的"
+    [[ ${#passphrase} -ge 8 ]] || die "密码至少 8 个字符"
+    [[ $passphrase != *"'"* ]] || die "密码里不要有单引号"
+
+    sudo mkdir -p /etc/hostapd
+    # HT40 方向：主信道在 80MHz 块下半用 +，上半用 -；不在块内则退回 HT20。
+    local ht40=""
+    case ${channel} in
+        36|44|52|60|100|108|116|124|132|140|149|157) ht40='[HT40+]' ;;
+        40|48|56|64|104|112|120|128|136|144|153|161) ht40='[HT40-]' ;;
+    esac
+    # VHT80 中心信道按所在 80MHz 块取；不在块内则不写 VHT 行。
+    local seg0=""
+    case ${channel} in
+        36|40|44|48)     seg0=42  ;;
+        52|56|60|64)     seg0=58  ;;
+        100|104|108|112) seg0=106 ;;
+        116|120|124|128) seg0=122 ;;
+        132|136|140|144) seg0=138 ;;
+        149|153|157|161) seg0=155 ;;
+    esac
+    local vht_lines=""
+    [[ -n $seg0 ]] && vht_lines="ieee80211ac=1
+vht_oper_chwidth=1
+vht_oper_centr_freq_seg0_idx=${seg0}"
+    # 密码走 sudo tee 的标准输入，不出现在进程命令行里。
+    sudo tee "$CONF" >/dev/null <<EOF
+interface=${AP_IF}
+driver=nl80211
+ssid=${SSID}
+hw_mode=a
+channel=${channel}
+# HT/VHT80，带宽随镜像信道所在 80MHz 块；不在块内自动退回 HT20。
+ieee80211n=1
+ht_capab=${ht40}[SHORT-GI-20][SHORT-GI-40]
+${vht_lines}
+beacon_int=100
+wmm_enabled=1
+auth_algs=1
+wpa=2
+wpa_passphrase=${passphrase}
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+EOF
+    sudo chmod 600 "$CONF"
+}
+
+# pid 文件属于 root。先读出 pid，再停进程，最后删文件。
+_kill_pidfile() {
+    local pidfile="$1"
+    local pid
+    [[ -e $pidfile ]] || return 0
+    pid="$(sudo cat "$pidfile" 2>/dev/null || true)"
+    if [[ -n $pid ]]; then
+        sudo kill "$pid" 2>/dev/null || true
+    fi
+    sudo rm -f "$pidfile"
+}
+
+# ath11k 的虚拟接口不接受 ip link delete，会报 Operation not supported。
+# 用 iw 删除。删不掉就停下来，不要假装已经关掉。
+_delete_ap() {
+    local err
+    ip link show "$AP_IF" >/dev/null 2>&1 || return 0
+    if ! err="$(sudo iw dev "$AP_IF" del 2>&1)"; then
+        die "删不掉 $AP_IF：$err"
+    fi
+    if ip link show "$AP_IF" >/dev/null 2>&1; then
+        die "$AP_IF 还在"
+    fi
+}
+
+_start() {
+    local channel
+    _need_user start
+    _need_cmds
+
+
+    # 方案：本地编译 v7.3.7 的 ath11k
+    # - 开启用户设国家入口（`-DCONFIG_ATH_REG_DYNAMIC_USER_REG_HINTS=1`，只有 reg.c 用）；
+    # - `ath11k_reg_handle_chan_list` 里 `intersect = false`：默认 intersect 对规则 flags 按位或，会把默认表的 NO-IR 又或回来，不改这条用户设国家也不生效。
+    # 用 us 来确保可以使用 5g 热点
+    if iw reg get | grep country | grep -v US: ; then
+        sudo iw reg set US
+        if iw reg get | grep country | grep -v US: ; then
+            echo "NOT US"
+            exit 1
+        fi
+    fi
+
+    # 先确认 sudo 可用，再去读密码和改网卡。
+    sudo -v
+
+    if ip link show "$AP_IF" >/dev/null 2>&1; then
+        die "$AP_IF 已经存在。先执行：$0 stop"
+    fi
+
+    # create_ap 也管 ap0/信道/NAT，双方会互相抢；在跑就先停它。
+    if pgrep -f '^bash /usr/bin/create_ap' >/dev/null; then
+        die "create_ap 正在运行，先停掉它再 start（GUI 的关闭按钮或：sudo create_ap --stop \$(cat /tmp/create_ap.*.conf.*/pid | head -1)）"
+    fi
+
+    channel="$(_sta_channel)"
+    msg "上游信道是 $channel，热点用同一个信道"
+    _write_conf "$channel"
+
+    # 同一块物理网卡上再加一个 AP 接口。MAC 改成本地管理地址，避免和 wlp2s0 冲突。
+    sudo iw dev "$STA_IF" interface add "$AP_IF" type __ap addr "$AP_MAC"
+    # 不让 NetworkManager 把 ap0 抢走。
+    sudo nmcli device set "$AP_IF" managed no
+    sudo ip link set "$AP_IF" up
+
+    # hostapd 负责发信标。失败时把接口和配置收掉。
+    if ! sudo hostapd -B -P "$PID_HOSTAPD" "$CONF"; then
+        _delete_ap
+        sudo rm -f "$CONF"
+        die "hostapd 启动失败。5GHz 若标着 no IR，内核会拒绝发射"
+    fi
+
+    sudo ip addr add "$AP_ADDR" dev "$AP_IF"
+    # 允许这台电脑替手机转发。这是临时开关，stop 时关回去。
+    sudo sysctl -w net.ipv4.ip_forward=1 >/dev/null
+    sudo nft add table ip hotspot
+    sudo nft 'add chain ip hotspot postrouting { type nat hook postrouting priority 100 ; policy accept ; }'
+    sudo nft add rule ip hotspot postrouting oifname "$STA_IF" masquerade
+    # 只在 ap0 上发 DHCP，不读系统里别的 dnsmasq 配置，也不自己当 DNS。
+    sudo dnsmasq --conf-file=/dev/null --port=0 --interface="$AP_IF" --bind-interfaces \
+         --dhcp-range="$DHCP_RANGE" \
+         --dhcp-option=option:router,192.168.227.1 \
+         --dhcp-option=option:dns-server,1.1.1.1,8.8.8.8 \
+         --pid-file="$PID_DNSMASQ"
+
+    msg "热点 $SSID 已开启。手机连上后地址在 192.168.227.10 到 .100"
+    msg "关掉：$0 stop"
+}
+
+_stop() {
+    _need_user stop
+    _need_cmds
+    sudo -v
+
+    _kill_pidfile "$PID_DNSMASQ"
+    if [[ -e $PID_HOSTAPD ]]; then
+        _kill_pidfile "$PID_HOSTAPD"
+    else
+        # 没有 pid 文件时，只停名字正好是 hostapd 的进程。
+        sudo pkill -x hostapd 2>/dev/null || true
+    fi
+
+    _delete_ap
+    sudo nft delete table ip hotspot 2>/dev/null || true
+    sudo sysctl -w net.ipv4.ip_forward=0 >/dev/null || true
+    # 配置里有明文密码，关掉就删掉。
+    sudo rm -f "$CONF"
+    msg "热点已关闭，$STA_IF 上的上游连接没有动"
+}
+
+_status() {
+    iw dev "$STA_IF" link || true
+    printf '\n'
+    if ip link show "$AP_IF" >/dev/null 2>&1; then
+        iw dev "$AP_IF" info || true
+        ip -4 addr show "$AP_IF" || true
+    else
+        warn "$AP_IF 不存在，热点没开"
+    fi
+}
+
+case "${1:-}" in
+    start) _start ;;
+    stop) _stop ;;
+    status) _status ;;
+    *) die "用法：$0 start | stop | status" ;;
+esac
