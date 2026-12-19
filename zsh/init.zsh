@@ -38,6 +38,71 @@ bindkey -e # use Emacs keybindings
 
 WORDCHARS='*?_-[]~&;!#$%^(){}<>|'
 
+setopt INTERACTIVE_COMMENTS
+
+# Quote Windows paths so zsh does not eat backslashes: C:\foo -> 'C:\foo'
+chin-quote-pasted-windows() {
+    emulate -L zsh -o extendedglob
+    local p=$1
+    p=${p//$'\r'}
+    local orig=$p
+    local t=${${p##[[:space:]]#}%%[[:space:]]#}
+
+    REPLY=$p
+    [[ -n $t ]] || return 0
+
+    local inner=$t
+    if [[ $inner == \"*\" ]]; then
+        inner=${inner[2,-2]}
+    elif [[ $inner == \'*\' ]]; then
+        return 0
+    fi
+
+    if [[ $inner != *$'\n'* && ( $inner == [A-Za-z]:[\\/]* || $inner == \\\\* ) ]]; then
+        if [[ $inner == *\\* || $inner == *[[:space:]]* ]]; then
+            REPLY=${(q-)inner}
+            return 0
+        fi
+    fi
+
+    if [[ $orig != *[\'\"]* ]]; then
+        local -a match mbegin mend
+        REPLY=${orig//(#b)([A-Za-z]:\\[^[:space:]\'\"<>\|\;\&\(\)]##|\\\\[^[:space:]\'\"<>\|\;\&\(\)]##)/${(q-)match[1]}}
+    fi
+}
+
+chin-bracketed-paste() {
+    local content
+    local start=$#LBUFFER
+    zle .bracketed-paste -N content
+
+    chin-quote-pasted-windows "$content"
+    content=$REPLY
+
+    local -a schema
+    zstyle -a :bracketed-paste-url-magic schema schema || schema=(http:// https:// ftp:// ftps:// file:// ssh:// sftp:// magnet:)
+    local wantquote=${NUMERIC:-0}
+    if (( wantquote == 0 )) && [[ $content = (${(~j:|:)schema})* ]]; then
+        wantquote=1
+    fi
+    if (( wantquote == 1 )); then
+        content=${(q-)content}
+    fi
+
+    LBUFFER+=$content
+    YANK_START=$start
+    YANK_END=$#LBUFFER
+    zle -f yank
+}
+
+autoload -Uz url-quote-magic
+zle -N self-insert url-quote-magic
+zle -N bracketed-paste chin-bracketed-paste
+
+autoload -Uz edit-command-line
+zle -N edit-command-line
+bindkey '^X^E' edit-command-line
+
 ########################################
 ### Completion
 ########################################
@@ -97,8 +162,13 @@ zstyle ':completion:*' menu select
 ## Case insensitive
 zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}' 'r:|[._-]=* r:|=* l:|=*'
 
+zstyle ':completion:*' use-cache on
+zstyle ':completion:*' cache-path "$CHIN_ZSH_CACHE_DIR/zcompcache"
+
 ## For autocompletion of command line switches for aliases
 setopt COMPLETE_ALIASES
+setopt MAGIC_EQUAL_SUBST
+setopt COMPLETE_IN_WORD
 
 ## COMMAND HISTORY
 HISTFILE="$CHIN_ZSH_CACHE_DIR/cmd-hist"
@@ -106,8 +176,11 @@ HISTFILE="$CHIN_ZSH_CACHE_DIR/cmd-hist"
 HISTSIZE=120000
 SAVEHIST=100000
 
+HISTORY_IGNORE='(ls|ll|lla|j|jl|ptt|wtt|hpx|clear|fgt)( *|)'
+
 setopt EXTENDED_HISTORY
 setopt HIST_EXPIRE_DUPS_FIRST
+setopt HIST_FCNTL_LOCK
 setopt HIST_IGNORE_DUPS
 setopt HIST_IGNORE_SPACE
 setopt HIST_SAVE_NO_DUPS

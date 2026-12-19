@@ -31,7 +31,8 @@ store() {
 }
 
 restore() {
-  mkdir -p $HOME/.cache/zsh
+  CHIN_ZSH_CACHE_DIR="${CHIN_ZSH_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zsh}"
+  mkdir -p "$CHIN_ZSH_CACHE_DIR/zcompcache"
   if  command -v termux-info; then
     restore_termux
   elif is_msys; then
