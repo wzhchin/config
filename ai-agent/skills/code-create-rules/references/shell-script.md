@@ -25,9 +25,9 @@ Use `#!/usr/bin/env sh` with `set -eu` only when POSIX compatibility is explicit
 Use `printf` instead of `echo -e`. Define colored logging functions:
 
 ```bash
-msg()  { printf "\033[32m==> %s %s ~ \033[0m%s\n" "$(date +%H:%M:%S)" "$*" ; }
-warn() { printf "\033[33m==> %s %s ~ %s\033[0m\n" "$(date +%H:%M:%S)" "$*" ; }
-error(){ printf "\033[31m==> %s %s ~ %s\033[0m\n" "$(date +%H:%M:%S)" "$*" ; }
+msg()  { printf "\033[32m==> %s ~ \033[0m%s\n" "$(date +%H:%M:%S)" "$*" ; }
+warn() { printf "\033[33m==> %s ~ %s\033[0m\n" "$(date +%H:%M:%S)" "$*" >&2 ; }
+error(){ printf "\033[31m==> %s ~ %s\033[0m\n" "$(date +%H:%M:%S)" "$*" >&2 ; }
 die()  { error "$@"; exit 1; }
 ```
 
@@ -39,7 +39,7 @@ Prefer `[[ ]]` over `[ ]`:
 
 ```bash
 # Preferred
-if [[ -z $1 || $1 == help ]]; then
+if [[ -z ${1:-} || ${1:-} == help ]]; then
 
 # Avoid
 if [ -z "$1" ] || [ "$1" = "help" ]; then
@@ -52,7 +52,7 @@ Never use the `x` prefix hack for empty checks:
 [ x = "x$VAR" ]
 
 # Preferred
-[[ -z $VAR ]]
+[[ -z ${VAR:-} ]]
 ```
 
 ## Argument parsing
@@ -102,7 +102,7 @@ For thin wrapper scripts, pass arguments through with `"$@"`.
 | `cat file \| awk` | `awk ... file` or `awk ... < file` |
 | `which cmd` | `command -v cmd` |
 | `echo -e` | `printf` |
-| `[ x = "x$VAR" ]` | `[[ -z $VAR ]]` |
+| `[ x = "x$VAR" ]` | `[[ -z ${VAR:-} ]]` |
 | Unquoted `$var` | `"$var"` |
 | Missing `local` | `local var=...` |
 | `set -e` alone | `set -euo pipefail` |
