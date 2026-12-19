@@ -1,31 +1,36 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-set -eu
+TOTAL_DURATION=${1:?usage: timer <minutes>}
+if [[ ! $TOTAL_DURATION =~ ^[1-9][0-9]*$ ]]; then
+    printf 'error: duration must be a positive integer (minutes)\n' >&2
+    exit 1
+fi
 
-TOTAL_DURATION=$1
+if ! command -v notify-send >/dev/null 2>&1; then
+    printf 'notify-send could not be found, please install it first.\n' >&2
+    exit 1
+fi
 
 ELAPSED_TIME=0
 
-if ! command -v notify-send &> /dev/null
-then
-    echo "notify-send could not be found, please install it first."
-    exit
-fi
-
 timer() {
-    while [ $ELAPSED_TIME -lt $TOTAL_DURATION ]; do
-        sleep 180
+    local remaining step
+    while (( ELAPSED_TIME < TOTAL_DURATION )); do
+        remaining=$(( TOTAL_DURATION - ELAPSED_TIME ))
+        step=$(( remaining < 3 ? remaining : 3 ))
+        sleep $(( step * 60 ))
 
-        ELAPSED_TIME=$((ELAPSED_TIME + 3))
+        (( ELAPSED_TIME += step ))
+        remaining=$(( TOTAL_DURATION - ELAPSED_TIME ))
 
-        REMAINING_TIME=$((TOTAL_DURATION - ELAPSED_TIME))
-
-        notify-send "Timer Update" "Elapsed: $ELAPSED_TIME minutes, Remaining: $REMAINING_TIME minutes"
+        if (( remaining > 0 )); then
+            notify-send "Timer Update" "Elapsed: $ELAPSED_TIME minutes, Remaining: $remaining minutes"
+        fi
     done
 
     notify-send "Timer Finished" "The timer has finished after $TOTAL_DURATION minutes."
 }
 
-
-notify-send "Timer Start" "The timer has started."
+notify-send "Timer Start" "The timer has started ($TOTAL_DURATION minutes)."
 timer

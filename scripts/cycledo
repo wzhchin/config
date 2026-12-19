@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# == 0 )); then
+    printf 'usage: %s <command> [args...]\n' "${0##*/}" >&2
+    exit 1
+fi
 
 for i in {1..10}; do
-  echo "> [$i/10]Try $*"
-  eval "$@" && break
+    printf '> [%d/10] Try %s\n' "$i" "$*"
+    if "$@"; then
+        exit 0
+    fi
 done
+
+exit 1

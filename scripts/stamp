@@ -1,49 +1,63 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-RED='\033[31m'
-GREEN='\033[32m'
-YELLOW='\033[31m'
-CEND='\033[0m'
+RED=$'\033[31m'
+YELLOW=$'\033[33m'
+CEND=$'\033[0m'
 
 HUMAN_FMT="%Y-%m-%d %H:%M:%S"
 
 stamp_to_human() {
-    local s="${1}"
+    local s=$1 seconds mseconds="" human_time
 
-    [ ${#s} -ne 10 ] && [ ${#s} -ne 13 ] && echo -e "len \`${s}' == ${RED}${#s}${CEND}"
+    if (( ${#s} != 10 && ${#s} != 13 )); then
+        printf "len \`%s' == %s%d%s\n" "$s" "$RED" "${#s}" "$CEND"
+    fi
 
-    local seconds=${s:0:10}
+    seconds=${s:0:10}
+    if (( ${#s} > 10 )); then
+        mseconds=",${s#"$seconds"}"
+    fi
 
-    [ ${#s} -gt 10 ] && local mseconds=",${s#$seconds}"
-
-    local human_time=$(date -d @${seconds} +"$HUMAN_FMT")
-    echo -e "${seconds}${mseconds} => ${RED}${human_time}${mseconds}${CEND}"
+    printf -v human_time "%(${HUMAN_FMT})T" "$seconds"
+    printf '%s%s => %s%s%s%s\n' "$seconds" "$mseconds" "$RED" "$human_time" "$mseconds" "$CEND"
 }
 
 date_to_stamp() {
-    local s="${@}"
-    local digits=($(echo "$s" | grep -Eo '[[:digit:]]+'))
-    local fmt="${digits[0]}-${digits[1]}-${digits[2]} ${digits[3]}:${digits[4]}:${digits[5]}"
+    local s="$*" rest fmt ts human_time
+    local -a digits=()
 
-    echo -e  "${YELLOW} * ${CEND}Ori: $s"
-    echo -en "${YELLOW} * ${CEND}Fmt: "
-    date -d "$fmt" +"${HUMAN_FMT}"
+    rest=$s
+    while [[ $rest =~ ([[:digit:]]+)(.*) ]]; do
+        digits+=("${BASH_REMATCH[1]}")
+        rest=${BASH_REMATCH[2]}
+    done
 
-    echo -e "${YELLOW} * ${CEND}Unix: ${RED}$(date -d "$fmt" +"%s")${CEND}"
+    if (( ${#digits[@]} < 3 )); then
+        printf 'error: cannot parse date from: %s\n' "$s" >&2
+        exit 1
+    fi
+
+    fmt="${digits[0]}-${digits[1]}-${digits[2]} ${digits[3]:-00}:${digits[4]:-00}:${digits[5]:-00}"
+    ts=$(date -d "$fmt" +%s)
+    printf -v human_time "%(${HUMAN_FMT})T" "$ts"
+
+    printf '%s * %sOri: %s\n' "$YELLOW" "$CEND" "$s"
+    printf '%s * %sFmt: %s\n' "$YELLOW" "$CEND" "$human_time"
+    printf '%s * %sUnix: %s%s%s\n' "$YELLOW" "$CEND" "$RED" "$ts" "$CEND"
 }
 
 show_help() {
-    echo -e "${YELLOW} * ${CEND}Usage: stamp str
-${YELLOW} * ${CEND}Current
-    timestamp: $(date +"%s")
-         date: $(date +"${HUMAN_FMT}")"
+    local now_human
+    printf -v now_human "%(${HUMAN_FMT})T" "$EPOCHSECONDS"
+    printf '%s * %sUsage: stamp str\n%s * %sCurrent\n    timestamp: %s\n         date: %s\n' \
+        "$YELLOW" "$CEND" "$YELLOW" "$CEND" "$EPOCHSECONDS" "$now_human"
 }
 
-
-if echo "$@" | grep -E '[^[:digit:]]+' &>/dev/null; then
-    date_to_stamp "$@"
-elif [ $# -eq 1 ]; then
-    stamp_to_human "$@"
-else
+if (( $# == 0 )); then
     show_help
+elif [[ $# -eq 1 && $1 =~ ^[[:digit:]]+$ ]]; then
+    stamp_to_human "$1"
+else
+    date_to_stamp "$@"
 fi

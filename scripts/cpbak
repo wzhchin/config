@@ -1,5 +1,22 @@
 #!/usr/bin/env bash
+set -euo pipefail
+shopt -s extglob
 
-for i in "$@"; do
-  cp -r "$i" "${i}.bak"
-  done
+if (( $# == 0 )); then
+    printf 'usage: %s <path>...\n' "${0##*/}" >&2
+    exit 1
+fi
+
+case ${0##*/} in
+    mvbak) cmd=(mv --) ;;
+    *)     cmd=(cp -a --) ;;
+esac
+
+for src in "$@"; do
+    target=${src%%+(/)}
+    if [[ -z $target ]]; then
+        printf '%s: refusing to back up /\n' "${0##*/}" >&2
+        exit 1
+    fi
+    "${cmd[@]}" "$target" "${target}.bak"
+done

@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-aria2c --no-conf -j 4 -x 4 -s 4 "$@"
+exec aria2c --no-conf -j 4 -x 4 -s 4 "$@"

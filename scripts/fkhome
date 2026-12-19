@@ -1,22 +1,33 @@
 #!/usr/bin/env bash
 
-set -eu
+set -euo pipefail
+
+if (( $# < 1 )); then
+    printf 'Usage: %s <workdir> [cmd...]\n' "${0##*/}" >&2
+    exit 1
+fi
 
 CMN_DIR="$HOME/.local/share/fkhome"
 CMN_PFL="$CMN_DIR/env.sh"
-WDIR="$(realpath -s "$1")"
+WDIR="$(realpath -s -- "$1")"
 PDIR="$PWD"
-PMD5=$(echo "$WDIR" | md5sum | awk '{print $1}')
+
+if [[ ! -d $WDIR ]]; then
+    printf 'fkhome: directory not found: %s\n' "$WDIR" >&2
+    exit 1
+fi
+
+read -r PMD5 _ < <(printf '%s' "$WDIR" | md5sum)
 
 shift
 CMDS=("$@")
-
-mkdir -p "/tmp/$PMD5"
+EXTRA_ARGS=()
 
 try_load() {
-    echo "-> try to loading $1"
-    if [ -f "$1" ]; then
-        echo "->> LOAD $1"
+    printf '-> try loading %s\n' "$1" >&2
+    if [[ -f $1 ]]; then
+        printf '->> LOAD %s\n' "$1" >&2
+        # shellcheck source=/dev/null
         source "$1"
     fi
 }
@@ -35,28 +46,35 @@ ARGS=(
     --dev /dev
     --dev-bind-try /dev/dri /dev/dri
     --ro-bind-try /sys /sys
-    --tmpfs /tmp/$PMD5
-    --bind "$WDIR" /home/agent 
+    --tmpfs /tmp
+    --bind "$WDIR" /home/agent
     --bind "$PDIR" "$PDIR"
     --setenv HOME /home/agent
     --setenv XDG_CONFIG_HOME /home/agent/.config
-    --setenv HTTP_PROXY "$CHIN_HTTP_PROXY"
-    --setenv HTTPS_PROXY "$CHIN_HTTP_PROXY"
     --bind-try /tmp/.X11-unix /tmp/.X11-unix
     --bind-try /run/dbus /run/dbus
     --bind-try "$HOME/.cargo" /home/agent/.cargo
-    "${EXTRA_ARGS[@]}"
 )
 
+if [[ -n ${CHIN_HTTP_PROXY:-} ]]; then
+    ARGS+=(
+        --setenv HTTP_PROXY "$CHIN_HTTP_PROXY"
+        --setenv HTTPS_PROXY "$CHIN_HTTP_PROXY"
+    )
+fi
 
-if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+if (( ${#EXTRA_ARGS[@]} > 0 )); then
+    ARGS+=("${EXTRA_ARGS[@]}")
+fi
+
+if [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
     ARGS+=(--bind "$XDG_RUNTIME_DIR" "$XDG_RUNTIME_DIR")
 fi
 
 ARGS+=(--bind "$WDIR" "$WDIR")
 
-if [ "${#CMDS}" -eq 0 ]; then
-    exec bwrap "${ARGS[@]}" zsh
+if (( ${#CMDS[@]} == 0 )); then
+    exec bwrap "${ARGS[@]}" -- zsh
 else
-    exec bwrap "${ARGS[@]}" "${CMDS[@]}"
+    exec bwrap "${ARGS[@]}" -- "${CMDS[@]}"
 fi

@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-set -eu
+if (( $# != 3 )); then
+    printf 'usage: %s <remote-name> <user@remote> </path/to/final-dir>\n' "${0##*/}" >&2
+    exit 1
+fi
 
-echo usage: "$0" remote-name user@remote /path/to/final-dir 
+REMOTE_NAME=$1
+REMOTE=$2
+RDIR=$3
 
-REMOTE_NAME="$1"
-REMOTE="$2"
-RDIR="$3"
+printf 'Create dir %s on %s\n' "$RDIR" "$REMOTE"
+ssh -- "$REMOTE" "dir=${RDIR@Q}; if [ -e \"\$dir\" ]; then printf '%s already exists, exiting now\n' \"\$dir\" >&2; exit 1; fi; mkdir -p -- \"\$dir\" && cd -- \"\$dir\" && git --bare init"
 
-echo Create dir
-ssh "$REMOTE" "test -e '$RDIR' && (echo '$RDIR is existed, exiting now' && exit 1) || mkdir -p '$RDIR' && cd '$RDIR' && git --bare init"
-
-echo Add Remote
-git remote add "$REMOTE_NAME" "$REMOTE:$RDIR"
+printf 'Add remote %s\n' "$REMOTE_NAME"
+git remote add -- "$REMOTE_NAME" "${REMOTE}:${RDIR}"

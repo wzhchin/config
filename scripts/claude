@@ -1,36 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-source ~/.profile.d/mitm-proxy.sh
+if [[ -r ~/.profile.d/mitm-proxy.sh ]]; then
+    # shellcheck source=/dev/null
+    source ~/.profile.d/mitm-proxy.sh
+fi
 
-_use_deepseek() {
-    export ANTHROPIC_BASE_URL="https://api.deepseek.com/anthropic"
-    export ANTHROPIC_AUTH_TOKEN="$(pass DEEPSEEK_API_KEY)"
-    export ANTHROPIC_MODEL='deepseek-flash'
-    export ANTHROPIC_DEFAULT_OPUS_MODEL='deepseek-flash'
-    export ANTHROPIC_DEFAULT_SONNET_MODEL='deepseek-flash'
-    export ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek-flash
-    export CLAUDE_CODE_SUBAGENT_MODEL=deepseek-flash
-}
-
-_use_glm() {
-    export ANTHROPIC_BASE_URL="https://api.z.ai/api/anthropic"
-    export ANTHROPIC_AUTH_TOKEN="$(pass GLM_API_KEY)"
-    export ANTHROPIC_MODEL=glm-5.3
-    export ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.3
-    export ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.3
-    export ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-4.7
-    export CLAUDE_CODE_SUBAGENT_MODEL=glm-4.7
-}
-
-_use_glm53f() {
-    export ANTHROPIC_BASE_URL="https://api.z.ai/api/anthropic"
-    export ANTHROPIC_AUTH_TOKEN="$(pass GLM_API_KEY)"
-    export ANTHROPIC_MODEL=glm-5.3-flash
-    export ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.3-flash
-    export ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.3-flash
-    export ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5.3-flash
-    export CLAUDE_CODE_SUBAGENT_MODEL=glm-5.3-flash
+_use_provider() {
+    local base_url="$1" pass_key="$2" model="$3" haiku_model="${4:-$3}"
+    local token
+    token="$(pass "$pass_key")"
+    export ANTHROPIC_BASE_URL="$base_url"
+    export ANTHROPIC_AUTH_TOKEN="$token"
+    export ANTHROPIC_MODEL="$model"
+    export ANTHROPIC_DEFAULT_OPUS_MODEL="$model"
+    export ANTHROPIC_DEFAULT_SONNET_MODEL="$model"
+    export ANTHROPIC_DEFAULT_HAIKU_MODEL="$haiku_model"
+    export CLAUDE_CODE_SUBAGENT_MODEL="$haiku_model"
 }
 
 export API_TIMEOUT_MS="3000000"
@@ -41,12 +27,24 @@ PASSTHROUGH_ARGS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-	--deepseek) _use_deepseek ;;
-	--glm) _use_glm ;;
-	--glm-53f) _use_glm53f ;;
-	*) PASSTHROUGH_ARGS+=("$1") ;;
+        --deepseek)
+            _use_provider "https://api.deepseek.com/anthropic" "DEEPSEEK_API_KEY" "deepseek-flash"
+            ;;
+        --glm)
+            _use_provider "https://api.z.ai/api/anthropic" "GLM_API_KEY" "glm-5.3" "glm-4.7"
+            ;;
+        --glm-53f)
+            _use_provider "https://api.z.ai/api/anthropic" "GLM_API_KEY" "glm-5.3-flash"
+            ;;
+        --)
+            PASSTHROUGH_ARGS+=("$@")
+            break
+            ;;
+        *)
+            PASSTHROUGH_ARGS+=("$1")
+            ;;
     esac
     shift
 done
 
-/usr/bin/claude "${PASSTHROUGH_ARGS[@]}" --allow-dangerously-skip-permissions
+exec /usr/bin/claude --allow-dangerously-skip-permissions "${PASSTHROUGH_ARGS[@]}"

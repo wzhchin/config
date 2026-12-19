@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-niri msg action power-off-monitors
+exec niri msg action power-off-monitors

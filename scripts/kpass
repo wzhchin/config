@@ -1,48 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export SHELL=bash
+SHELL="$(command -v bash)"
+export SHELL
 
 export PASSWORD_STORE_GENERATED_LENGTH=14
 export PASSWORD_STORE_DIR="${PASSWORD_STORE_DIR:-$HOME/.password-store/}"
-
-export KPASS_RUN_DIR="$XDG_RUNTIME_DIR/kpass"
-export KPASS_SHOW_TYPE_FILE="$KPASS_RUN_DIR/showtype"
+export KPASS_RUN_DIR="${XDG_RUNTIME_DIR:-/tmp/kpass-${UID}}/kpass"
 
 if [[ -t 0 ]]; then
-    export GPG_TTY="$(tty)"
+    GPG_TTY="$(tty)"
+    export GPG_TTY
 elif [[ -n ${SSH_TTY:-} ]]; then
     export GPG_TTY="$SSH_TTY"
 fi
 
-
-mkdir -p "$KPASS_RUN_DIR" && echo "hist" > "$KPASS_SHOW_TYPE_FILE"
-
 fbind-toggle() {
     local entry="$1"
-    local show_type="$(<"$KPASS_SHOW_TYPE_FILE")"
+    local show_type
+    show_type="$(<"$KPASS_SHOW_TYPE_FILE")"
 
     case "$show_type" in
         hist) pass show "$entry" >/dev/null 2>&1 && printf 'pass\n' > "$KPASS_SHOW_TYPE_FILE" ;;
-        *) printf 'hist\n' > "$KPASS_SHOW_TYPE_FILE" ;;
+        *)    printf 'hist\n' > "$KPASS_SHOW_TYPE_FILE" ;;
     esac
 }
-
 export -f fbind-toggle
 
 fbind-enter() {
     local entry="$1"
-    local show_type="$2"
-    [ -z "$show_type" ] && show_type="$(<"$KPASS_SHOW_TYPE_FILE")"
+    local show_type="${2:-$(<"$KPASS_SHOW_TYPE_FILE")}"
 
     case "$show_type" in
         pass) pass show "$entry" ;;
     esac
 
-    echo "entry: $entry"
-    echo "minfo: $(git log -1 --format='(%ad) %h -- %s' --date=relative -- "$entry.gpg")"
+    printf 'entry: %s\n' "$entry"
+    printf 'minfo: %s\n' "$(git log -1 --format='(%ad) %h -- %s' --date=relative -- "$entry.gpg")"
 }
-
 export -f fbind-enter
 
 fpreview() {
@@ -50,100 +45,138 @@ fpreview() {
     show_type="$(<"$KPASS_SHOW_TYPE_FILE")"
 
     case "$show_type" in
-        hist) git log --follow "$1.gpg" ;;
+        hist) git log --follow -- "$1.gpg" ;;
         *)
             PASSWORD_STORE_GPG_OPTS="${PASSWORD_STORE_GPG_OPTS:-} --pinentry-mode error" \
-                                   pass show "$1" 2>/dev/null || printf 'use M-T to activate GPG cache\n'
+                pass show "$1" 2>/dev/null || printf 'use M-T to activate GPG cache\n'
             ;;
     esac
 }
-
 export -f fpreview
 
 handle-fzf() {
     local query="${1:-}"
-    cd "$PASSWORD_STORE_DIR"
+    mkdir -p -m 700 "$KPASS_RUN_DIR"
+    export KPASS_SHOW_TYPE_FILE="$KPASS_RUN_DIR/showtype.$$"
+    trap 'rm -f -- "${KPASS_SHOW_TYPE_FILE:-}"' EXIT
+    printf 'hist\n' > "$KPASS_SHOW_TYPE_FILE"
+
+    cd -- "$PASSWORD_STORE_DIR"
     find "$PASSWORD_STORE_DIR" -type f -name '*.gpg' -printf '%P\n' \
         | sed 's/\.gpg$//' \
         | LC_ALL=C sort \
         | fzf \
-              --no-multi \
-              --header='M-Toggle M-Show M-Edit' \
-              --prompt='pass> ' \
-              --query="$query"  \
-              --preview "fpreview {}" \
-              --bind 'alt-e:execute(pass edit {} </dev/tty >/dev/tty 2>&1)+refresh-preview'\
-              --bind 'alt-s:become(pass show {} </dev/tty >/dev/tty )' \
-              --bind 'alt-t:execute(fbind-toggle {})+refresh-preview' \
-              --bind 'enter:become(fbind-enter {})' \
-              --bind 'ctrl-right:become(fbind-enter {} pass)'
+            --no-multi \
+            --header='M-Toggle M-Show M-Edit' \
+            --prompt='pass> ' \
+            --query="$query" \
+            --preview 'fpreview {}' \
+            --bind 'alt-e:execute(pass edit {} </dev/tty >/dev/tty 2>&1)+refresh-preview' \
+            --bind 'alt-s:become(pass show {} </dev/tty >/dev/tty)' \
+            --bind 'alt-t:execute(fbind-toggle {})+refresh-preview' \
+            --bind 'enter:become(fbind-enter {})' \
+            --bind 'ctrl-right:become(fbind-enter {} pass)'
 }
 
 pput-file() {
-    [[ $# -eq 2 ]] || { echo 'put-file requires FILE_OR_DIR and ENTRY'; exit 1; }
+    [[ $# -eq 2 ]] || { printf 'put-file requires FILE_OR_DIR and ENTRY\n' >&2; exit 1; }
 
     local source_path="$1"
+    local clean_src="${source_path%/}"
+    local base="${clean_src##*/}"
     local entry="${2#F-}"
     entry="${entry#D-}"
-    if [[ "$entry" =~ /$ ]]; then
-        entry+="$(basename "$source_path")"
+    if [[ $entry == */ ]]; then
+        entry+="$base"
     fi
-    if [ -f "$source_path" ]; then
-      base64 "$source_path" |  
-        pass insert --force --multiline "F-$entry"
-    elif [ -d "$source_path" ]; then
-      tar -cf - -C "$(dirname "$source_path")" "$(basename "$source_path")" |
-        base64 |
-        pass insert --force --multiline "D-$entry"
+
+    if [[ -f $source_path ]]; then
+        base64 -- "$source_path" \
+            | pass insert --force --multiline "F-$entry"
+    elif [[ -d $source_path ]]; then
+        local parent="."
+        [[ $clean_src == */* ]] && parent="${clean_src%/*}"
+        [[ -z $parent ]] && parent="/"
+        tar -cf - -C "$parent" -- "$base" \
+            | base64 \
+            | pass insert --force --multiline "D-$entry"
     else
-      echo "Not a file or a dir" >&2
-      exit 1
+        printf 'Not a file or a dir: %s\n' "$source_path" >&2
+        exit 1
     fi
 }
 
 pget-file() {
-    [[ $# -eq 2 ]] || { echo 'get-file requires ENTRY and TARGET'; exit 1; }
+    [[ $# -eq 2 ]] || { printf 'get-file requires ENTRY and TARGET\n' >&2; exit 1; }
 
-    case "$1" in
+    local entry="$1" target="$2"
+    case "$entry" in
         F-*)
-            mkdir -p "$(dirname "$2")"
-            pass show "$1" | base64 -d > "$2"
+            local parent="." tmp
+            if [[ $target == */* ]]; then
+                parent="${target%/*}"
+                [[ -z $parent ]] && parent="/"
+                mkdir -p -- "$parent"
+            fi
+            tmp="$(mktemp "$parent/.kpass-tmp.XXXXXX")"
+            trap 'rm -f -- "${tmp:-}"' EXIT
+            if pass show "$entry" | base64 -d > "$tmp"; then
+                mv -- "$tmp" "$target"
+                tmp=""
+            else
+                rm -f -- "$tmp"
+                tmp=""
+                return 1
+            fi
             ;;
         D-*)
-            mkdir -p "$2"
-            pass show "$1" | base64 -d | tar -xf - -C "$2"
+            mkdir -p -- "$target"
+            pass show "$entry" | base64 -d | tar -xf - -C "$target"
             ;;
         *)
-            echo 'entry must start with F- or D-' >&2
+            printf 'entry must start with F- or D-\n' >&2
             exit 1
             ;;
     esac
 }
 
 psha-name() {
-    local new_name=$(pass-chin show "$1" | grep user: | awk '{print $2}' | sha256sum | cut -b 1-4,11-14)
-    pass mv "$1" "${1%/*}/$new_name"
+    [[ $# -eq 1 ]] || { printf 'sha requires ENTRY\n' >&2; exit 1; }
+
+    local entry="$1" user hash _ new_name target
+    user="$(pass show "$entry" | awk '/user:/ { print $2; exit }')"
+    [[ -n $user ]] || { printf 'no user: field found in %s\n' "$entry" >&2; exit 1; }
+
+    read -r hash _ < <(printf '%s\n' "$user" | sha256sum)
+    new_name="${hash:0:4}${hash:10:4}"
+
+    if [[ $entry == */* ]]; then
+        target="${entry%/*}/$new_name"
+    else
+        target="$new_name"
+    fi
+    pass mv "$entry" "$target"
 }
 
 OP="${1:-fzf}"
 case "$OP" in
-  fzf)
-    [ $# -gt 1 ] && [ $1 = fzf ] && shift
-    handle-fzf "$@"
-    ;;
-  sha)
-    shift
-    psha-name "$1"
-    ;;
-  pf)
-    shift
-    pput-file "$@"
-    ;;
-  gf)
-    shift
-    pget-file "$@"
-    ;;
-  *)
-    pass "$@"
-    ;;
+    fzf)
+        [[ ${1:-} == fzf ]] && shift
+        handle-fzf "$@"
+        ;;
+    sha)
+        shift
+        psha-name "$@"
+        ;;
+    pf)
+        shift
+        pput-file "$@"
+        ;;
+    gf)
+        shift
+        pget-file "$@"
+        ;;
+    *)
+        pass "$@"
+        ;;
 esac

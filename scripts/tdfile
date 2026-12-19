@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-set -eu
-
-emacs "$(date +%y%m-%d)-$1"
+printf -v today '%(%y%m-%d)T' -1
+exec emacs "${today}-${1:?usage: tdfile <name>}"

@@ -6,34 +6,47 @@ INCLUDE_IGNORED=true
 SCAN_PII=true
 SCAN_LOW_CONFIDENCE=true
 TARGET=.
+TARGET_ABS=
 REPO_ROOT=
 HISTORY_PATHSPEC=.
 TEMP_DIR=
-FINDINGS_FILE=
+FINDINGS_DIR=
+WARNINGS_DIR=
+WORKTREE_FILES_LIST=
+HISTORY_FILES_LIST=
+MAX_JOBS=4
+JOB_SEQ=0
+ACTIVE_JOBS=0
+FAILED_JOBS=0
+
 declare -a EXCLUDE_GLOBS=()
 declare -a HISTORY_REVISIONS=()
+declare -a RG_BASE_ARGS=()
+declare -a RG_FILES_ARGS=()
+declare -A JOB_NAME=()
+declare -A JOB_ERR=()
 
 msg() {
     if [[ -t 1 ]]; then
-        printf '\033[32m==> %s %s\033[0m\n' "$(date +%H:%M:%S)" "$*"
+        printf '\033[32m==> %(%H:%M:%S)T %s\033[0m\n' -1 "$*"
     else
-        printf '==> %s %s\n' "$(date +%H:%M:%S)" "$*"
+        printf '==> %(%H:%M:%S)T %s\n' -1 "$*"
     fi
 }
 
 warn() {
     if [[ -t 2 ]]; then
-        printf '\033[33m==> %s warning ~ %s\033[0m\n' "$(date +%H:%M:%S)" "$*" >&2
+        printf '\033[33m==> %(%H:%M:%S)T warning ~ %s\033[0m\n' -1 "$*" >&2
     else
-        printf '==> %s warning ~ %s\n' "$(date +%H:%M:%S)" "$*" >&2
+        printf '==> %(%H:%M:%S)T warning ~ %s\n' -1 "$*" >&2
     fi
 }
 
 error() {
     if [[ -t 2 ]]; then
-        printf '\033[31m==> %s error ~ %s\033[0m\n' "$(date +%H:%M:%S)" "$*" >&2
+        printf '\033[31m==> %(%H:%M:%S)T error ~ %s\033[0m\n' -1 "$*" >&2
     else
-        printf '==> %s error ~ %s\n' "$(date +%H:%M:%S)" "$*" >&2
+        printf '==> %(%H:%M:%S)T error ~ %s\n' -1 "$*" >&2
     fi
 }
 
@@ -78,19 +91,32 @@ _cleanup() {
 
 _require_command() {
     local command_name="$1"
-
     command -v "$command_name" >/dev/null 2>&1 || \
         die "required command not found: $command_name"
 }
 
-_record() {
-    local severity="$1"
-    local category="$2"
-    local scope="$3"
-    local filepath="$4"
+_init_rg_args() {
+    local glob
 
-    printf '%s\t%s\t%s\t%s\n' \
-        "$severity" "$category" "$scope" "$filepath" >> "$FINDINGS_FILE"
+    RG_FILES_ARGS=(--hidden)
+    if [[ $INCLUDE_IGNORED == true ]]; then
+        RG_FILES_ARGS+=(-uu)
+    fi
+    RG_FILES_ARGS+=(-g '!**/.git/**')
+
+    for glob in "${EXCLUDE_GLOBS[@]}"; do
+        RG_FILES_ARGS+=(-g "!$glob")
+    done
+
+    RG_BASE_ARGS=(--hidden --text --files-with-matches)
+    if [[ $INCLUDE_IGNORED == true ]]; then
+        RG_BASE_ARGS+=(-uu)
+    fi
+    RG_BASE_ARGS+=(-g '!**/.git/**')
+
+    for glob in "${EXCLUDE_GLOBS[@]}"; do
+        RG_BASE_ARGS+=(-g "!$glob")
+    done
 }
 
 _consume_matches() {
@@ -98,113 +124,146 @@ _consume_matches() {
     local category="$2"
     local scope="$3"
     local matches_file="$4"
+    local out_file="$5"
     local filepath
+    local -A seen_local=()
 
-    while IFS= read -r filepath; do
-        [[ -n $filepath ]] || continue
-        _record "$severity" "$category" "$scope" "$filepath"
-    done < "$matches_file"
+    [[ -s $matches_file ]] || return 0
+
+    while IFS= read -r filepath || [[ -n $filepath ]]; do
+        [[ -n $filepath && -z ${seen_local[$filepath]:-} ]] || continue
+        seen_local[$filepath]=1
+        printf '%s\t%s\t%s\t%s\n' "$severity" "$category" "$scope" "$filepath"
+    done < "$matches_file" >> "$out_file"
 }
 
-_worktree_rg_args() {
-    local array_name="$1"
-    local -n rg_result_ref=$array_name
-    local glob
+_handle_rg_result() {
+    local status="$1"
+    local severity="$2"
+    local category="$3"
+    local scope="$4"
+    local matches_file="$5"
+    local err_file="$6"
+    local out_file="$7"
+    local warn_file="$8"
 
-    rg_result_ref=(--hidden --text --files-with-matches --ignore-case)
-    if [[ $INCLUDE_IGNORED == true ]]; then
-        rg_result_ref+=(-uu)
+    if (( status == 0 )); then
+        _consume_matches "$severity" "$category" "$scope" "$matches_file" "$out_file"
+        return 0
     fi
-    rg_result_ref+=(-g '!**/.git/**')
 
-    for glob in "${EXCLUDE_GLOBS[@]}"; do
-        rg_result_ref+=(-g "!$glob")
-    done
-}
-
-_worktree_files_args() {
-    local array_name="$1"
-    local -n files_result_ref=$array_name
-    local glob
-
-    files_result_ref=(--hidden)
-    if [[ $INCLUDE_IGNORED == true ]]; then
-        files_result_ref+=(-uu)
+    if (( status == 1 )); then
+        return 0
     fi
-    files_result_ref+=(-g '!**/.git/**')
 
-    for glob in "${EXCLUDE_GLOBS[@]}"; do
-        files_result_ref+=(-g "!$glob")
-    done
+    if (( status == 2 )); then
+        if [[ -s $matches_file ]]; then
+            _consume_matches "$severity" "$category" "$scope" "$matches_file" "$out_file"
+        fi
+        if [[ -s $err_file ]]; then
+            local err_text
+            err_text=$(<"$err_file")
+            if [[ $err_text == *"regex parse error"* || $err_text == *"error parsing glob"* || $err_text == *"unrecognized"* ]]; then
+                return 2
+            fi
+            cat -- "$err_file" >> "$warn_file"
+        fi
+        return 0
+    fi
+
+    return "$status"
 }
 
-_scan_worktree_pattern() {
-    local severity="$1"
-    local category="$2"
-    local pattern="$3"
-    local matches_file="$TEMP_DIR/worktree-$category"
-    local status
-    local -a rg_args=()
+_prepare_worktree_files() {
+    local err_file="$TEMP_DIR/worktree-files.err"
+    local status=0
 
-    _worktree_rg_args rg_args
+    WORKTREE_FILES_LIST="$TEMP_DIR/worktree-files"
+    : > "$WORKTREE_FILES_LIST"
 
-    if rg "${rg_args[@]}" -e "$pattern" -- "$TARGET" > "$matches_file" 2>/dev/null; then
-        _consume_matches "$severity" "$category" worktree "$matches_file"
+    if rg --files "${RG_FILES_ARGS[@]}" -- "$TARGET" > "$WORKTREE_FILES_LIST" 2> "$err_file"; then
+        return 0
     else
         status=$?
-        [[ $status -eq 1 ]] || die "worktree scan failed for category: $category"
     fi
+
+    if (( status == 1 )); then
+        return 0
+    fi
+
+    if (( status == 2 )); then
+        if [[ -s $err_file ]]; then
+            local err_text
+            err_text=$(<"$err_file")
+            if [[ $err_text == *"error parsing glob"* || $err_text == *"unrecognized"* ]]; then
+                die "unable to enumerate files under $TARGET: ${err_text%%$'\n'*}"
+            fi
+            cat -- "$err_file" >> "$WARNINGS_DIR/000-worktree-files.warn"
+        fi
+        return 0
+    fi
+
+    die "unable to enumerate files under: $TARGET"
 }
 
-_scan_worktree_filenames() {
-    local severity="$1"
-    local category="$2"
-    local pattern="$3"
-    local files_file="$TEMP_DIR/worktree-files"
-    local matches_file="$TEMP_DIR/worktree-filenames-$category"
-    local status
-    local -a rg_args=()
+_prepare_history_files() {
+    local raw_file="$TEMP_DIR/history-files.raw"
+    local err_file="$TEMP_DIR/history-files.err"
+    local line
+    local -A seen_paths=()
 
-    _worktree_files_args rg_args
+    [[ $HISTORY_MODE != none ]] || return 0
 
-    if rg --files "${rg_args[@]}" -- "$TARGET" > "$files_file" 2>/dev/null; then
-        :
-    else
-        status=$?
-        [[ $status -eq 1 ]] || die "unable to enumerate files under: $TARGET"
+    HISTORY_FILES_LIST="$TEMP_DIR/history-files"
+    : > "$HISTORY_FILES_LIST"
+
+    if ! git -C "$REPO_ROOT" -c core.quotepath=false log "${HISTORY_REVISIONS[@]}" \
+        --format= --name-only -- "$HISTORY_PATHSPEC" > "$raw_file" 2> "$err_file"; then
+        local err_msg=""
+        [[ -s $err_file ]] && IFS= read -r err_msg < "$err_file"
+        die "unable to enumerate paths from Git history${err_msg:+: $err_msg}"
     fi
 
-    if rg -i -e "$pattern" -- "$files_file" > "$matches_file"; then
-        _consume_matches "$severity" "$category" worktree "$matches_file"
-    else
-        status=$?
-        [[ $status -eq 1 ]] || die "filename scan failed for category: $category"
-    fi
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ -n $line && -z ${seen_paths[$line]:-} ]] || continue
+        seen_paths[$line]=1
+        printf '%s\n' "$line"
+    done < "$raw_file" > "$HISTORY_FILES_LIST"
 }
 
 _prepare_git() {
-    local target_abs
+    local git_probe_dir
     local upstream
 
     [[ $HISTORY_MODE != none ]] || return 0
     command -v git >/dev/null 2>&1 || {
         warn 'Git is unavailable; skipping history scan'
         HISTORY_MODE=none
-        return
+        return 0
     }
 
-    if ! REPO_ROOT=$(git -C "$TARGET" rev-parse --show-toplevel 2>/dev/null); then
-        warn 'target is not inside a Git repository; skipping history scan'
-        HISTORY_MODE=none
-        return
+    if [[ -d $TARGET_ABS ]]; then
+        git_probe_dir=$TARGET_ABS
+    else
+        git_probe_dir=${TARGET_ABS%/*}
+        [[ -n $git_probe_dir ]] || git_probe_dir=/
     fi
 
-    target_abs=$(realpath -- "$TARGET")
-    if [[ -f $target_abs ]]; then
-        HISTORY_PATHSPEC=$(realpath --relative-to="$REPO_ROOT" "$target_abs")
-    else
-        HISTORY_PATHSPEC=$(realpath --relative-to="$REPO_ROOT" "$target_abs")
-        [[ $HISTORY_PATHSPEC != . ]] && HISTORY_PATHSPEC="$HISTORY_PATHSPEC/"
+    if ! REPO_ROOT=$(git -C "$git_probe_dir" rev-parse --show-toplevel 2>/dev/null); then
+        warn 'target is not inside a Git repository; skipping history scan'
+        HISTORY_MODE=none
+        return 0
+    fi
+
+    HISTORY_PATHSPEC=$(realpath --relative-to="$REPO_ROOT" "$TARGET_ABS")
+    if [[ -d $TARGET_ABS && $HISTORY_PATHSPEC != . ]]; then
+        HISTORY_PATHSPEC="$HISTORY_PATHSPEC/"
+    fi
+
+    if [[ -z $(git -C "$REPO_ROOT" rev-list -n 1 --all 2>/dev/null || true) ]]; then
+        warn 'Git repository has no commits; skipping history scan'
+        HISTORY_MODE=none
+        return 0
     fi
 
     case "$HISTORY_MODE" in
@@ -212,118 +271,227 @@ _prepare_git() {
             HISTORY_REVISIONS=(--all)
             ;;
         unpushed)
+            if ! git -C "$REPO_ROOT" rev-parse --verify HEAD >/dev/null 2>&1; then
+                warn 'current branch has no commits; skipping Git history scan'
+                HISTORY_MODE=none
+                return 0
+            fi
             if ! upstream=$(git -C "$REPO_ROOT" rev-parse \
                 --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null); then
                 warn 'current branch has no upstream; skipping Git history scan'
                 HISTORY_MODE=none
-                return
+                return 0
             fi
             HISTORY_REVISIONS=("$upstream..HEAD")
-            ;;
-        *)
-            die "invalid history mode: $HISTORY_MODE"
             ;;
     esac
 }
 
-_scan_history_pattern() {
-    local severity="$1"
-    local category="$2"
-    local pattern="$3"
-    local matches_file="$TEMP_DIR/history-$category"
-    local status
+_wait_one_job() {
+    local done_pid="" rc=0
 
-    [[ $HISTORY_MODE != none ]] || return 0
+    wait -n -p done_pid || rc=$?
+    if (( ACTIVE_JOBS > 0 )); then
+        ACTIVE_JOBS=$(( ACTIVE_JOBS - 1 ))
+    fi
 
-    if git -C "$REPO_ROOT" log "${HISTORY_REVISIONS[@]}" \
-        --format= --name-only --regexp-ignore-case -G "$pattern" \
-        -- "$HISTORY_PATHSPEC" 2>/dev/null |
-        sed '/^$/d' |
-        sort -u > "$matches_file"; then
-        _consume_matches "$severity" "$category" git-history "$matches_file"
-    else
-        status=$?
-        [[ $status -eq 0 ]] || die "Git history scan failed for category: $category"
+    if (( rc != 0 )); then
+        local name="${JOB_NAME[$done_pid]:-unknown}"
+        local err_file="${JOB_ERR[$done_pid]:-}"
+        local detail=""
+        if [[ -n $err_file && -s $err_file ]]; then
+            IFS= read -r detail < "$err_file" || true
+        fi
+        error "scan failed ($name)${detail:+: $detail}"
+        FAILED_JOBS=$(( FAILED_JOBS + 1 ))
+    fi
+
+    if [[ -n $done_pid ]]; then
+        unset 'JOB_NAME[$done_pid]' 'JOB_ERR[$done_pid]'
     fi
 }
 
-_scan_history_filenames() {
-    local severity="$1"
-    local category="$2"
-    local pattern="$3"
-    local files_file="$TEMP_DIR/history-files"
-    local matches_file="$TEMP_DIR/history-filenames-$category"
-    local status
-
-    [[ $HISTORY_MODE != none ]] || return 0
-
-    if ! git -C "$REPO_ROOT" log "${HISTORY_REVISIONS[@]}" \
-        --format= --name-only -- "$HISTORY_PATHSPEC" 2>/dev/null |
-        sed '/^$/d' |
-        sort -u > "$files_file"; then
-        die 'unable to enumerate paths from Git history'
-    fi
-
-    if rg -i -e "$pattern" -- "$files_file" > "$matches_file"; then
-        _consume_matches "$severity" "$category" git-history "$matches_file"
-    else
-        status=$?
-        [[ $status -eq 1 ]] || die "Git history filename scan failed for category: $category"
-    fi
+_wait_all_jobs() {
+    while (( ACTIVE_JOBS > 0 )); do
+        _wait_one_job
+    done
 }
 
-_scan_git_metadata() {
-    local git_dir
-    local matches_file
-    local status
-    local -a metadata_paths=()
+_spawn_job() {
+    local name="$1"
+    local err_file="$2"
+    shift 2
 
-    [[ -n $REPO_ROOT ]] || return 0
-    git_dir=$(git -C "$REPO_ROOT" rev-parse --git-dir)
-    [[ $git_dir == /* ]] || git_dir="$REPO_ROOT/$git_dir"
+    while (( ACTIVE_JOBS >= MAX_JOBS )); do
+        _wait_one_job
+    done
 
-    [[ -f $git_dir/config ]] && metadata_paths+=("$git_dir/config")
-    [[ -d $git_dir/logs ]] && metadata_paths+=("$git_dir/logs")
-    [[ ${#metadata_paths[@]} -gt 0 ]] || return 0
+    "$@" &
+    local pid=$!
+    JOB_NAME[$pid]="$name"
+    JOB_ERR[$pid]="$err_file"
+    ACTIVE_JOBS=$(( ACTIVE_JOBS + 1 ))
+}
 
-    matches_file="$TEMP_DIR/git-metadata-url-credentials"
-    if rg --text --files-with-matches \
-        -e '(https?|socks5?)://[^/@[:space:]]+:[^/@[:space:]]+@' \
-        -- "${metadata_paths[@]}" > "$matches_file" 2>/dev/null; then
-        _consume_matches HIGH url-credentials git-metadata "$matches_file"
-    else
-        status=$?
-        [[ $status -eq 1 ]] || die 'Git metadata credential scan failed'
+_worker_worktree_pattern() {
+    local seq="$1"
+    local severity="$2"
+    local category="$3"
+    local pattern="$4"
+    local case_mode="$5"
+    local matches_file="$TEMP_DIR/wt-${seq}-${category}.matches"
+    local err_file="$TEMP_DIR/wt-${seq}-${category}.err"
+    local out_file="$FINDINGS_DIR/${seq}-worktree-${category}.tsv"
+    local warn_file="$WARNINGS_DIR/${seq}-worktree-${category}.warn"
+    local -a rg_args=("${RG_BASE_ARGS[@]}")
+    local status=0
+
+    if [[ $case_mode == insensitive ]]; then
+        rg_args+=(--ignore-case)
     fi
 
-    [[ $SCAN_PII == true ]] || return 0
-    matches_file="$TEMP_DIR/git-metadata-email"
-    if rg --text --files-with-matches -i \
-        -e '[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}' \
-        -- "${metadata_paths[@]}" > "$matches_file" 2>/dev/null; then
-        _consume_matches MEDIUM email-address git-metadata "$matches_file"
-    else
-        status=$?
-        [[ $status -eq 1 ]] || die 'Git metadata email scan failed'
+    rg "${rg_args[@]}" -e "$pattern" -- "$TARGET" > "$matches_file" 2> "$err_file" || status=$?
+    _handle_rg_result "$status" "$severity" "$category" worktree \
+        "$matches_file" "$err_file" "$out_file" "$warn_file"
+}
+
+_worker_history_pattern() {
+    local seq="$1"
+    local severity="$2"
+    local category="$3"
+    local pattern="$4"
+    local case_mode="$5"
+    local matches_file="$TEMP_DIR/hist-${seq}-${category}.matches"
+    local err_file="$TEMP_DIR/hist-${seq}-${category}.err"
+    local out_file="$FINDINGS_DIR/${seq}-history-${category}.tsv"
+    local -a git_args=(
+        -C "$REPO_ROOT"
+        -c core.quotepath=false
+        log "${HISTORY_REVISIONS[@]}"
+        --format= --name-only
+    )
+
+    if [[ $case_mode == insensitive ]]; then
+        git_args+=(--regexp-ignore-case)
     fi
+
+    git "${git_args[@]}" -G "$pattern" -- "$HISTORY_PATHSPEC" > "$matches_file" 2> "$err_file"
+    _consume_matches "$severity" "$category" git-history "$matches_file" "$out_file"
+}
+
+_worker_filename_scan() {
+    local seq="$1"
+    local severity="$2"
+    local category="$3"
+    local scope="$4"
+    local files_list="$5"
+    local pattern="$6"
+    local matches_file="$TEMP_DIR/fn-${seq}-${scope}-${category}.matches"
+    local err_file="$TEMP_DIR/fn-${seq}-${scope}-${category}.err"
+    local out_file="$FINDINGS_DIR/${seq}-${scope}-${category}.tsv"
+    local warn_file="$WARNINGS_DIR/${seq}-${scope}-${category}.warn"
+    local status=0
+
+    [[ -s $files_list ]] || return 0
+
+    rg -i -e "$pattern" -- "$files_list" > "$matches_file" 2> "$err_file" || status=$?
+    _handle_rg_result "$status" "$severity" "$category" "$scope" \
+        "$matches_file" "$err_file" "$out_file" "$warn_file"
 }
 
 _scan_category() {
     local severity="$1"
     local category="$2"
     local pattern="$3"
+    local case_mode="${4:-insensitive}"
+    local seq
 
-    _scan_worktree_pattern "$severity" "$category" "$pattern"
-    _scan_history_pattern "$severity" "$category" "$pattern"
+    JOB_SEQ=$(( JOB_SEQ + 1 ))
+    printf -v seq '%03d' "$JOB_SEQ"
+    _spawn_job "worktree:$category" "$TEMP_DIR/wt-${seq}-${category}.err" \
+        _worker_worktree_pattern "$seq" "$severity" "$category" "$pattern" "$case_mode"
+
+    if [[ $HISTORY_MODE != none ]]; then
+        JOB_SEQ=$(( JOB_SEQ + 1 ))
+        printf -v seq '%03d' "$JOB_SEQ"
+        _spawn_job "git-history:$category" "$TEMP_DIR/hist-${seq}-${category}.err" \
+            _worker_history_pattern "$seq" "$severity" "$category" "$pattern" "$case_mode"
+    fi
 }
 
 _scan_filename_category() {
     local severity="$1"
     local category="$2"
     local pattern="$3"
+    local seq
 
-    _scan_worktree_filenames "$severity" "$category" "$pattern"
-    _scan_history_filenames "$severity" "$category" "$pattern"
+    JOB_SEQ=$(( JOB_SEQ + 1 ))
+    printf -v seq '%03d' "$JOB_SEQ"
+    _spawn_job "worktree-filenames:$category" "$TEMP_DIR/fn-${seq}-worktree-${category}.err" \
+        _worker_filename_scan "$seq" "$severity" "$category" worktree "$WORKTREE_FILES_LIST" "$pattern"
+
+    if [[ $HISTORY_MODE != none ]]; then
+        JOB_SEQ=$(( JOB_SEQ + 1 ))
+        printf -v seq '%03d' "$JOB_SEQ"
+        _spawn_job "git-history-filenames:$category" "$TEMP_DIR/fn-${seq}-git-history-${category}.err" \
+            _worker_filename_scan "$seq" "$severity" "$category" git-history "$HISTORY_FILES_LIST" "$pattern"
+    fi
+}
+
+_scan_git_metadata() {
+    local git_dir common_dir dir
+    local -a git_dirs=()
+    local -a metadata_paths=()
+    local matches_file err_file out_file warn_file
+    local status=0
+
+    [[ -n $REPO_ROOT ]] || return 0
+
+    git_dir=$(git -C "$REPO_ROOT" rev-parse --absolute-git-dir 2>/dev/null) || return 0
+    common_dir=$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null) || common_dir=$git_dir
+    if [[ $common_dir != /* ]]; then
+        common_dir=$(realpath -- "$REPO_ROOT/$common_dir")
+    else
+        common_dir=$(realpath -- "$common_dir")
+    fi
+    git_dir=$(realpath -- "$git_dir")
+
+    git_dirs=("$git_dir")
+    if [[ $common_dir != "$git_dir" ]]; then
+        git_dirs+=("$common_dir")
+    fi
+
+    for dir in "${git_dirs[@]}"; do
+        [[ -f $dir/config ]] && metadata_paths+=("$dir/config")
+        [[ -d $dir/logs ]] && metadata_paths+=("$dir/logs")
+    done
+    (( ${#metadata_paths[@]} > 0 )) || return 0
+
+    matches_file="$TEMP_DIR/git-metadata-url-credentials.matches"
+    err_file="$TEMP_DIR/git-metadata-url-credentials.err"
+    out_file="$FINDINGS_DIR/900-git-metadata-url-credentials.tsv"
+    warn_file="$WARNINGS_DIR/900-git-metadata-url-credentials.warn"
+    status=0
+    rg --text --files-with-matches -i \
+        -e '(https?|socks5?)://[^/@[:space:]]+:[^/@[:space:]]+@' \
+        -- "${metadata_paths[@]}" > "$matches_file" 2> "$err_file" || status=$?
+    _handle_rg_result "$status" HIGH url-credentials git-metadata \
+        "$matches_file" "$err_file" "$out_file" "$warn_file" \
+        || die 'Git metadata credential scan failed'
+
+    [[ $SCAN_PII == true ]] || return 0
+
+    matches_file="$TEMP_DIR/git-metadata-email.matches"
+    err_file="$TEMP_DIR/git-metadata-email.err"
+    out_file="$FINDINGS_DIR/901-git-metadata-email.tsv"
+    warn_file="$WARNINGS_DIR/901-git-metadata-email.warn"
+    status=0
+    rg --text --files-with-matches -i \
+        -e '[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}' \
+        -- "${metadata_paths[@]}" > "$matches_file" 2> "$err_file" || status=$?
+    _handle_rg_result "$status" MEDIUM email-address git-metadata \
+        "$matches_file" "$err_file" "$out_file" "$warn_file" \
+        || die 'Git metadata email scan failed'
 }
 
 _scan_secrets() {
@@ -343,11 +511,11 @@ _scan_secrets() {
     sensitive_filename_pattern='(^|/)(\.env($|\.)|id_(rsa|ed25519|ecdsa)|[^/]*\.(pem|key|p12|pfx|jks|keystore|kdbx|ovpn|mobileconfig|age)|credentials?($|\.)|secrets?($|\.)|tokens?($|\.)|auth\.json$|cookies?($|\.)|\.netrc$|\.npmrc$|\.pypirc$|installation\.yaml$|user\.yaml$|[^/]*userdb[^/]*($|/)|sync/)|(^|/)msdm\.dat$'
     firmware_dump_pattern='(^|/)(dsdt|acpi)/[^/]*\.(dat|bin|rom)$|(^|/)(dsdt|uefi|vfct|ssdt[0-9]*|facp|facs)\.(dat|bin|rom)$'
 
-    _scan_category HIGH private-key "$private_key_pattern"
-    _scan_category HIGH provider-token "$provider_token_pattern"
-    _scan_category HIGH url-credentials "$url_credentials_pattern"
-    _scan_category HIGH product-key "$product_key_pattern"
-    _scan_category MEDIUM literal-secret-assignment "$literal_secret_pattern"
+    _scan_category HIGH private-key "$private_key_pattern" insensitive
+    _scan_category HIGH provider-token "$provider_token_pattern" sensitive
+    _scan_category HIGH url-credentials "$url_credentials_pattern" insensitive
+    _scan_category HIGH product-key "$product_key_pattern" sensitive
+    _scan_category MEDIUM literal-secret-assignment "$literal_secret_pattern" insensitive
     _scan_filename_category HIGH sensitive-filename "$sensitive_filename_pattern"
     _scan_filename_category MEDIUM firmware-dump "$firmware_dump_pattern"
 }
@@ -369,12 +537,12 @@ _scan_pii() {
     home_path_pattern='/(home|Users)/[A-Za-z0-9._-]+'
     identity_assignment_pattern='(ssid|hostname|host_name|device[_-]?name|installation_id|sync_dir)[[:space:]]*[:=][[:space:]]*[^[:space:]]+'
 
-    _scan_category MEDIUM email-address "$email_pattern"
-    _scan_category MEDIUM phone-number "$phone_pattern"
-    _scan_category HIGH cn-id-number "$cn_id_pattern"
-    _scan_category MEDIUM mac-address "$mac_pattern"
-    _scan_category MEDIUM home-directory "$home_path_pattern"
-    _scan_category MEDIUM device-identity "$identity_assignment_pattern"
+    _scan_category MEDIUM email-address "$email_pattern" insensitive
+    _scan_category MEDIUM phone-number "$phone_pattern" insensitive
+    _scan_category HIGH cn-id-number "$cn_id_pattern" insensitive
+    _scan_category MEDIUM mac-address "$mac_pattern" insensitive
+    _scan_category MEDIUM home-directory "$home_path_pattern" insensitive
+    _scan_category MEDIUM device-identity "$identity_assignment_pattern" insensitive
 }
 
 _scan_low_confidence() {
@@ -388,36 +556,81 @@ _scan_low_confidence() {
     ip_pattern='(^|[^0-9])((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])([^0-9]|$)'
     uuid_pattern='[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[1-5][0-9A-Fa-f]{3}-[89ABab][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}'
 
-    _scan_category LOW encoded-secret-candidate "$encoded_pattern"
-    _scan_category LOW ip-address "$ip_pattern"
-    _scan_category LOW uuid-or-device-id "$uuid_pattern"
+    _scan_category LOW encoded-secret-candidate "$encoded_pattern" insensitive
+    _scan_category LOW ip-address "$ip_pattern" insensitive
+    _scan_category LOW uuid-or-device-id "$uuid_pattern" insensitive
+}
+
+_emit_warnings() {
+    local -a warn_files=()
+    local -A seen_warn=()
+    local wf line
+
+    local -
+    shopt -s nullglob
+    warn_files=("$WARNINGS_DIR"/*.warn)
+
+    for wf in "${warn_files[@]}"; do
+        [[ -s $wf ]] || continue
+        while IFS= read -r line || [[ -n $line ]]; do
+            [[ -n $line && -z ${seen_warn[$line]:-} ]] || continue
+            seen_warn[$line]=1
+            if [[ $line == rg:* ]]; then
+                warn "$line"
+            else
+                warn "rg: $line"
+            fi
+        done < "$wf"
+    done
 }
 
 _print_report() {
-    local sorted_file="$TEMP_DIR/findings-sorted"
-    local finding_count
-    local high_count
-    local medium_count
-    local low_count
+    local -a tsv_files=()
+    local -A seen=()
+    local -a high_rows=()
+    local -a medium_rows=()
+    local -a low_rows=()
+    local f line severity category scope filepath row
 
-    if [[ ! -s $FINDINGS_FILE ]]; then
+    local -
+    shopt -s nullglob
+    tsv_files=("$FINDINGS_DIR"/*.tsv)
+
+    for f in "${tsv_files[@]}"; do
+        [[ -s $f ]] || continue
+        while IFS=$'\t' read -r severity category scope filepath; do
+            [[ -n $severity && -n $filepath ]] || continue
+            line="${severity}"$'\t'"${category}"$'\t'"${scope}"$'\t'"${filepath}"
+            [[ -z ${seen[$line]:-} ]] || continue
+            seen[$line]=1
+            case "$severity" in
+                HIGH)   high_rows+=("$line") ;;
+                MEDIUM) medium_rows+=("$line") ;;
+                LOW)    low_rows+=("$line") ;;
+            esac
+        done < "$f"
+    done
+
+    local high_count=${#high_rows[@]}
+    local medium_count=${#medium_rows[@]}
+    local low_count=${#low_rows[@]}
+    local finding_count=$(( high_count + medium_count + low_count ))
+
+    if (( finding_count == 0 )); then
         msg 'No privacy-leak candidates found'
         return 0
     fi
 
-    sort -u "$FINDINGS_FILE" > "$sorted_file"
-    finding_count=$(wc -l < "$sorted_file")
-    high_count=$(awk -F '\t' '$1 == "HIGH" { count++ } END { print count + 0 }' "$sorted_file")
-    medium_count=$(awk -F '\t' '$1 == "MEDIUM" { count++ } END { print count + 0 }' "$sorted_file")
-    low_count=$(awk -F '\t' '$1 == "LOW" { count++ } END { print count + 0 }' "$sorted_file")
-
     printf '\n%-7s  %-28s  %-13s  %s\n' RISK CATEGORY SCOPE PATH
     printf '%-7s  %-28s  %-13s  %s\n' \
         '-------' '----------------------------' '-------------' '----'
-    awk -F '\t' '{
-        printf "%-7s  %-28s  %-13s  %s\n", $1, $2, $3, $4
-    }' "$sorted_file"
-    printf '\nSummary: %s findings (%s high, %s medium, %s low)\n' \
+
+    for row in "${high_rows[@]}" "${medium_rows[@]}" "${low_rows[@]}"; do
+        IFS=$'\t' read -r severity category scope filepath <<< "$row"
+        printf '%-7s  %-28s  %-13s  %s\n' "$severity" "$category" "$scope" "$filepath"
+    done
+
+    printf '\nSummary: %d findings (%d high, %d medium, %d low)\n' \
         "$finding_count" "$high_count" "$medium_count" "$low_count"
     printf '%s\n' \
         'Review candidates manually: patterns can produce false positives.' \
@@ -429,10 +642,10 @@ _print_report() {
 _parse_args() {
     local -a positional_args=()
 
-    while [[ $# -gt 0 ]]; do
+    while (( $# > 0 )); do
         case "$1" in
             --history)
-                [[ $# -ge 2 ]] || die '--history requires all, unpushed, or none'
+                (( $# >= 2 )) || die '--history requires all, unpushed, or none'
                 HISTORY_MODE="$2"
                 shift 2
                 ;;
@@ -449,7 +662,7 @@ _parse_args() {
                 shift
                 ;;
             --exclude)
-                [[ $# -ge 2 ]] || die '--exclude requires a glob'
+                (( $# >= 2 )) && [[ -n $2 ]] || die '--exclude requires a non-empty glob'
                 EXCLUDE_GLOBS+=("$2")
                 shift 2
                 ;;
@@ -472,8 +685,8 @@ _parse_args() {
         esac
     done
 
-    [[ ${#positional_args[@]} -le 1 ]] || die 'accepts at most one PATH'
-    if [[ ${#positional_args[@]} -eq 1 ]]; then
+    (( ${#positional_args[@]} <= 1 )) || die 'accepts at most one PATH'
+    if (( ${#positional_args[@]} == 1 )); then
         TARGET="${positional_args[0]}"
     fi
 
@@ -492,27 +705,42 @@ _main() {
     _parse_args "$@"
     _require_command rg
     _require_command realpath
-    _require_command sort
-    _require_command awk
-    _require_command sed
     _require_command mktemp
 
-    TEMP_DIR=$(mktemp -d)
-    FINDINGS_FILE="$TEMP_DIR/findings"
-    : > "$FINDINGS_FILE"
-    trap _cleanup EXIT INT TERM
+    TARGET_ABS=$(realpath -- "$TARGET")
+    MAX_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || printf '4')
+    [[ $MAX_JOBS =~ ^[1-9][0-9]*$ ]] || MAX_JOBS=4
 
+    TEMP_DIR=$(mktemp -d)
+    FINDINGS_DIR="$TEMP_DIR/findings"
+    WARNINGS_DIR="$TEMP_DIR/warnings"
+    mkdir -p -- "$FINDINGS_DIR" "$WARNINGS_DIR"
+    trap _cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    _init_rg_args
     _prepare_git
 
-    msg "Scanning worktree: $(realpath -- "$TARGET")"
+    msg "Scanning worktree: $TARGET_ABS"
     if [[ $HISTORY_MODE != none ]]; then
         msg "Scanning Git history: $HISTORY_MODE"
     fi
+
+    _prepare_worktree_files
+    _prepare_history_files
 
     _scan_secrets
     _scan_pii
     _scan_low_confidence
     _scan_git_metadata
+    _wait_all_jobs
+    _emit_warnings
+
+    if (( FAILED_JOBS > 0 )); then
+        die "$FAILED_JOBS scan task(s) failed"
+    fi
+
     _print_report
 }
 

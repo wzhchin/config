@@ -10,13 +10,37 @@ PASS_ENTRY="${HOTSPOT_PASS_ENTRY:-wifi/chin5g}"
 CONF="/etc/hostapd/hotspot-5g.conf"
 PID_HOSTAPD="/run/hostapd-ap0.pid"
 PID_DNSMASQ="/run/dnsmasq-ap0.pid"
+STATE_IP_FORWARD="/run/hotspot-ap0.ip_forward"
 AP_ADDR="192.168.227.1/24"
+AP_IP="${AP_ADDR%/*}"
 DHCP_RANGE="192.168.227.10,192.168.227.100,12h"
 
-msg()  { printf "\033[32m==> %s %s\033[0m\n" "$(date +%H:%M:%S)" "$*"; }
-warn() { printf "\033[33m==> %s %s\033[0m\n" "$(date +%H:%M:%S)" "$*" >&2; }
-error(){ printf "\033[31m==> %s %s\033[0m\n" "$(date +%H:%M:%S)" "$*" >&2; }
-die()  { error "$@"; exit 1; }
+STARTED=false
+CONF_WRITTEN=false
+AP_ADDED=false
+HOSTAPD_STARTED=false
+DNSMASQ_STARTED=false
+IP_FORWARD_CHANGED=false
+NFT_ADDED=false
+PREV_IP_FORWARD=""
+
+msg()   { printf '\033[32m==> %(%H:%M:%S)T %s\033[0m\n' -1 "$*"; }
+warn()  { printf '\033[33m==> %(%H:%M:%S)T %s\033[0m\n' -1 "$*" >&2; }
+error() { printf '\033[31m==> %(%H:%M:%S)T %s\033[0m\n' -1 "$*" >&2; }
+die()   { error "$@"; exit 1; }
+
+_show_help() {
+    cat <<EOF
+用法：$0 <start|stop|status>
+
+    start    在 $STA_IF 上镜像 5 GHz 信道并启动热点 $SSID
+    stop     关闭热点并清理接口、规则与临时配置
+    status   查看上游连接与 $AP_IF 状态
+
+环境变量：
+    HOTSPOT_PASS_ENTRY   pass 密码条目（默认 wifi/chin5g）
+EOF
+}
 
 _need_user() {
     [[ ${EUID} -ne 0 ]] || die "不要 sudo 整个脚本。直接执行：$0 ${1:-start}"
@@ -24,25 +48,47 @@ _need_user() {
 
 _need_cmds() {
     local cmd
-    for cmd in sudo iw ip nmcli hostapd dnsmasq nft sysctl pass; do
-        command -v "$cmd" >/dev/null || die "缺少命令：$cmd"
+    for cmd in sudo iw ip nmcli hostapd dnsmasq nft sysctl pass pgrep pkill; do
+        command -v "$cmd" >/dev/null 2>&1 || die "缺少命令：$cmd"
     done
 }
 
+_reg_is_us() {
+    local reg_out line found=false
+    reg_out=$(iw reg get 2>/dev/null) || return 1
+    while IFS= read -r line; do
+        if [[ $line == "country "* ]]; then
+            found=true
+            [[ $line == "country US:"* ]] || return 1
+        fi
+    done <<< "$reg_out"
+    [[ $found == true ]]
+}
+
 _sta_channel() {
-    local freq channel
-    freq="$(iw dev "$STA_IF" link | awk '/freq:/{print $2; exit}')"
-    [[ -n $freq ]] || die "$STA_IF 没有连着上游，读不到频率"
-    channel="$(awk -v freq="$freq" 'BEGIN { printf "%d", (freq - 5000) / 5 }')"
-    printf '%s\n' "$channel"
+    local link_out freq_int channel
+    link_out=$(iw dev "$STA_IF" link 2>/dev/null) || die "无法读取 $STA_IF 链路信息"
+    if [[ $link_out =~ freq:[[:space:]]*([0-9]+)(\.[0-9]+)? ]]; then
+        freq_int=$(( 10#${BASH_REMATCH[1]} ))
+    else
+        die "$STA_IF 没有连着上游，读不到频率"
+    fi
+
+    if (( freq_int < 5180 || freq_int > 5885 )); then
+        die "$STA_IF 上游频率为 ${freq_int} MHz，不是 5 GHz 频段，无法开启 5 GHz 热点"
+    fi
+
+    channel=$(( (freq_int - 5000) / 5 ))
+    printf '%d\n' "$channel"
 }
 
 _write_conf() {
     local channel="$1"
-    local passphrase
-    passphrase="$(pass show "$PASS_ENTRY" | awk 'NR==1 { print; exit }')"
+    local pass_out passphrase
+    pass_out=$(pass show "$PASS_ENTRY") || die "无法读取 pass 条目 $PASS_ENTRY"
+    passphrase=${pass_out%%$'\n'*}
     [[ -n $passphrase ]] || die "pass 条目 $PASS_ENTRY 是空的"
-    [[ ${#passphrase} -ge 8 ]] || die "密码至少 8 个字符"
+    (( ${#passphrase} >= 8 && ${#passphrase} <= 63 )) || die "密码长度必须在 8 到 63 个字符之间"
     [[ $passphrase != *"'"* ]] || die "密码里不要有单引号"
 
     sudo mkdir -p /etc/hostapd
@@ -66,7 +112,10 @@ _write_conf() {
     [[ -n $seg0 ]] && vht_lines="ieee80211ac=1
 vht_oper_chwidth=1
 vht_oper_centr_freq_seg0_idx=${seg0}"
-    # 密码走 sudo tee 的标准输入，不出现在进程命令行里。
+
+    # 先以 0600 创建空文件，再写入明文密码，消除权限窗口。
+    sudo install -m 600 -o root -g root /dev/null "$CONF"
+    CONF_WRITTEN=true
     sudo tee "$CONF" >/dev/null <<EOF
 interface=${AP_IF}
 driver=nl80211
@@ -75,7 +124,7 @@ hw_mode=a
 channel=${channel}
 # HT/VHT80，带宽随镜像信道所在 80MHz 块；不在块内自动退回 HT20。
 ieee80211n=1
-ht_capab=${ht40}[SHORT-GI-20][SHORT-GI-40]
+ht_capab=${ht40:+${ht40}[SHORT-GI-40]}[SHORT-GI-20]
 ${vht_lines}
 beacon_int=100
 wmm_enabled=1
@@ -85,19 +134,36 @@ wpa_passphrase=${passphrase}
 wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
 EOF
-    sudo chmod 600 "$CONF"
 }
 
-# pid 文件属于 root。先读出 pid，再停进程，最后删文件。
+# pid 文件属于 root。校验数字 PID 和进程名后再发 SIGTERM，并短暂等待退出。
 _kill_pidfile() {
     local pidfile="$1"
-    local pid
+    local expected_comm="${2:-}"
+    local pid comm i
+
     [[ -e $pidfile ]] || return 0
-    pid="$(sudo cat "$pidfile" 2>/dev/null || true)"
-    if [[ -n $pid ]]; then
+    pid=$(sudo cat "$pidfile" 2>/dev/null || true)
+    pid=${pid//[[:space:]]/}
+
+    if [[ $pid =~ ^[0-9]+$ ]] && [[ -d /proc/$pid ]]; then
+        if [[ -n $expected_comm ]]; then
+            IFS= read -r comm < "/proc/$pid/comm" 2>/dev/null || comm=""
+            if [[ $comm != "$expected_comm" ]]; then
+                warn "PID $pid (${comm:-unknown}) 不是预期的 $expected_comm，跳过 kill"
+                sudo rm -f -- "$pidfile"
+                return 0
+            fi
+        fi
+
         sudo kill "$pid" 2>/dev/null || true
+        for (( i = 0; i < 20; i++ )); do
+            [[ -d /proc/$pid ]] || break
+            sleep 0.1
+        done
     fi
-    sudo rm -f "$pidfile"
+
+    sudo rm -f -- "$pidfile"
 }
 
 # ath11k 的虚拟接口不接受 ip link delete，会报 Operation not supported。
@@ -105,7 +171,7 @@ _kill_pidfile() {
 _delete_ap() {
     local err
     ip link show "$AP_IF" >/dev/null 2>&1 || return 0
-    if ! err="$(sudo iw dev "$AP_IF" del 2>&1)"; then
+    if ! err=$(sudo iw dev "$AP_IF" del 2>&1); then
         die "删不掉 $AP_IF：$err"
     fi
     if ip link show "$AP_IF" >/dev/null 2>&1; then
@@ -113,65 +179,118 @@ _delete_ap() {
     fi
 }
 
+_restore_ip_forward() {
+    local prev=""
+    if [[ -e $STATE_IP_FORWARD ]]; then
+        prev=$(sudo cat "$STATE_IP_FORWARD" 2>/dev/null || true)
+        prev=${prev//[[:space:]]/}
+        if [[ $prev == 0 || $prev == 1 ]]; then
+            sudo sysctl -w "net.ipv4.ip_forward=$prev" >/dev/null || true
+        fi
+        sudo rm -f -- "$STATE_IP_FORWARD"
+    fi
+}
+
+_rollback_start() {
+    [[ $STARTED == true ]] && return 0
+
+    warn "启动中断或失败，正在回滚已创建的资源"
+    [[ $DNSMASQ_STARTED == true ]] && _kill_pidfile "$PID_DNSMASQ" dnsmasq
+    [[ $HOSTAPD_STARTED == true ]] && _kill_pidfile "$PID_HOSTAPD" hostapd
+    [[ $NFT_ADDED == true ]] && sudo nft delete table ip hotspot 2>/dev/null || true
+    if [[ $IP_FORWARD_CHANGED == true ]]; then
+        if [[ $PREV_IP_FORWARD == 0 || $PREV_IP_FORWARD == 1 ]]; then
+            sudo sysctl -w "net.ipv4.ip_forward=$PREV_IP_FORWARD" >/dev/null || true
+        fi
+        sudo rm -f -- "$STATE_IP_FORWARD"
+    fi
+    [[ $AP_ADDED == true ]] && sudo iw dev "$AP_IF" del 2>/dev/null || true
+    [[ $CONF_WRITTEN == true ]] && sudo rm -f -- "$CONF"
+}
+
 _start() {
-    local channel
+    local channel i
     _need_user start
     _need_cmds
 
+    # 先确认 sudo 可用，再去改国家码、读密码和改网卡。
+    sudo -v
 
     # 方案：本地编译 v7.3.7 的 ath11k
     # - 开启用户设国家入口（`-DCONFIG_ATH_REG_DYNAMIC_USER_REG_HINTS=1`，只有 reg.c 用）；
     # - `ath11k_reg_handle_chan_list` 里 `intersect = false`：默认 intersect 对规则 flags 按位或，会把默认表的 NO-IR 又或回来，不改这条用户设国家也不生效。
-    # 用 us 来确保可以使用 5g 热点
-    if iw reg get | grep country | grep -v US: ; then
+    # 用 US 来确保可以使用 5 GHz 热点。
+    if ! _reg_is_us; then
         sudo iw reg set US
-        if iw reg get | grep country | grep -v US: ; then
-            echo "NOT US"
-            exit 1
-        fi
+        for (( i = 0; i < 10; i++ )); do
+            _reg_is_us && break
+            sleep 0.1
+        done
+        _reg_is_us || die "无线国家码未能切换到 US，5 GHz 热点可能被内核拒绝发射"
     fi
-
-    # 先确认 sudo 可用，再去读密码和改网卡。
-    sudo -v
 
     if ip link show "$AP_IF" >/dev/null 2>&1; then
         die "$AP_IF 已经存在。先执行：$0 stop"
     fi
 
     # create_ap 也管 ap0/信道/NAT，双方会互相抢；在跑就先停它。
-    if pgrep -f '^bash /usr/bin/create_ap' >/dev/null; then
+    if pgrep -f '(^|/)create_ap([[:space:]]|$)' >/dev/null; then
         die "create_ap 正在运行，先停掉它再 start（GUI 的关闭按钮或：sudo create_ap --stop \$(cat /tmp/create_ap.*.conf.*/pid | head -1)）"
     fi
 
-    channel="$(_sta_channel)"
+    channel=$(_sta_channel)
     msg "上游信道是 $channel，热点用同一个信道"
+
+    trap _rollback_start EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
     _write_conf "$channel"
 
     # 同一块物理网卡上再加一个 AP 接口。MAC 改成本地管理地址，避免和 wlp2s0 冲突。
     sudo iw dev "$STA_IF" interface add "$AP_IF" type __ap addr "$AP_MAC"
+    AP_ADDED=true
     # 不让 NetworkManager 把 ap0 抢走。
     sudo nmcli device set "$AP_IF" managed no
     sudo ip link set "$AP_IF" up
 
-    # hostapd 负责发信标。失败时把接口和配置收掉。
+    # hostapd 负责发信标。
     if ! sudo hostapd -B -P "$PID_HOSTAPD" "$CONF"; then
-        _delete_ap
-        sudo rm -f "$CONF"
         die "hostapd 启动失败。5GHz 若标着 no IR，内核会拒绝发射"
     fi
+    HOSTAPD_STARTED=true
 
     sudo ip addr add "$AP_ADDR" dev "$AP_IF"
-    # 允许这台电脑替手机转发。这是临时开关，stop 时关回去。
+
+    # 保存原有 ip_forward 值，stop 时恢复而不是盲目置 0。
+    IFS= read -r PREV_IP_FORWARD < /proc/sys/net/ipv4/ip_forward
+    printf '%s\n' "$PREV_IP_FORWARD" | sudo tee "$STATE_IP_FORWARD" >/dev/null
     sudo sysctl -w net.ipv4.ip_forward=1 >/dev/null
-    sudo nft add table ip hotspot
-    sudo nft 'add chain ip hotspot postrouting { type nat hook postrouting priority 100 ; policy accept ; }'
-    sudo nft add rule ip hotspot postrouting oifname "$STA_IF" masquerade
+    IP_FORWARD_CHANGED=true
+
+    # 单次原子加载 idempotent nftables 规则。
+    sudo nft -f - <<EOF
+table ip hotspot
+delete table ip hotspot
+table ip hotspot {
+    chain postrouting {
+        type nat hook postrouting priority 100; policy accept;
+        oifname "${STA_IF}" masquerade
+    }
+}
+EOF
+    NFT_ADDED=true
+
     # 只在 ap0 上发 DHCP，不读系统里别的 dnsmasq 配置，也不自己当 DNS。
     sudo dnsmasq --conf-file=/dev/null --port=0 --interface="$AP_IF" --bind-interfaces \
-         --dhcp-range="$DHCP_RANGE" \
-         --dhcp-option=option:router,192.168.227.1 \
-         --dhcp-option=option:dns-server,1.1.1.1,8.8.8.8 \
-         --pid-file="$PID_DNSMASQ"
+        --dhcp-range="$DHCP_RANGE" \
+        --dhcp-option="option:router,${AP_IP}" \
+        --dhcp-option=option:dns-server,1.1.1.1,8.8.8.8 \
+        --pid-file="$PID_DNSMASQ"
+    DNSMASQ_STARTED=true
+
+    STARTED=true
+    trap - EXIT INT TERM
 
     msg "热点 $SSID 已开启。手机连上后地址在 192.168.227.10 到 .100"
     msg "关掉：$0 stop"
@@ -182,9 +301,9 @@ _stop() {
     _need_cmds
     sudo -v
 
-    _kill_pidfile "$PID_DNSMASQ"
+    _kill_pidfile "$PID_DNSMASQ" dnsmasq
     if [[ -e $PID_HOSTAPD ]]; then
-        _kill_pidfile "$PID_HOSTAPD"
+        _kill_pidfile "$PID_HOSTAPD" hostapd
     else
         # 没有 pid 文件时，只停名字正好是 hostapd 的进程。
         sudo pkill -x hostapd 2>/dev/null || true
@@ -192,9 +311,9 @@ _stop() {
 
     _delete_ap
     sudo nft delete table ip hotspot 2>/dev/null || true
-    sudo sysctl -w net.ipv4.ip_forward=0 >/dev/null || true
+    _restore_ip_forward
     # 配置里有明文密码，关掉就删掉。
-    sudo rm -f "$CONF"
+    sudo rm -f -- "$CONF"
     msg "热点已关闭，$STA_IF 上的上游连接没有动"
 }
 
@@ -210,8 +329,9 @@ _status() {
 }
 
 case "${1:-}" in
-    start) _start ;;
-    stop) _stop ;;
-    status) _status ;;
-    *) die "用法：$0 start | stop | status" ;;
+    start)       _start ;;
+    stop)        _stop ;;
+    status)      _status ;;
+    -h|--help)   _show_help ;;
+    *)           die "用法：$0 start | stop | status" ;;
 esac

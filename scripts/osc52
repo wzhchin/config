@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # copy via OSC 52
-buf=$( cat )
-len=$( printf %s "$buf" | wc -c ) max=74994
-test $len -gt $max && echo "$0: input is $(( len - max )) bytes too long" >&2
-printf "\033]52;c;$( printf %s "$buf" | head -c $max | base64 | tr -d '\r\n' )\a"
+max=74994
+LC_ALL=C
+
+buf=$(cat; printf x)
+buf=${buf%x}
+len=${#buf}
+
+if (( len > max )); then
+    printf '%s: input is %d bytes too long\n' "$0" $(( len - max )) >&2
+    buf=${buf:0:max}
+fi
+
+b64=${ printf '%s' "$buf" | base64 -w 0; }
+printf '\033]52;c;%s\a' "$b64"

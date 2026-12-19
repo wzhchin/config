@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-if [ $# -eq 0 ]; then
+if (( $# == 0 )); then
+    printf 'usage: %s <path>...\n' "${0##*/}" >&2
     exit 1
 fi
 
-echo -e "This script will total messed up your local repo, do you really want to do it? (press C-c to cancel)"
-echo -e "Remove $@"
+printf 'This script will rewrite history in your local repo, do you really want to do it? (press C-c to cancel)\n'
+printf 'Remove:'
+printf ' %q' "$@"
+printf '\n'
 
-COUNT=5
-while [ $COUNT -gt 0 ]; do
-    echo -n "...${COUNT}"
+for (( count = 5; count > 0; count-- )); do
+    printf '...%d' "$count"
     sleep 1
-    COUNT=$((COUNT-1))
+done
+printf '\n'
+
+args=()
+for p in "$@"; do
+    args+=(--path "$p")
 done
 
-if [ $COUNT -eq 0 ]; then
-    git filter-repo --invert-paths --path "$@"
-else
-    echo "Cancelled"
-fi
+exec git filter-repo --invert-paths "${args[@]}"

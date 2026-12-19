@@ -1,51 +1,52 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-F="$HOME/Pictures/grim/$(date +%y-%m-%d_%H.%M.%S).png"
+OUT_DIR="$HOME/Pictures/grim"
+printf -v TS '%(%y-%m-%d_%H.%M.%S)T' -1
+F="${OUT_DIR}/${TS}.png"
+TMP_COLOR=""
 
-screenshot_all() {
-    if grim "$F"; then
-        notify
-    fi
+trap '[[ -n $TMP_COLOR ]] && rm -f -- "$TMP_COLOR"' EXIT
+
+notify() {
+    notify-send "Screenshot" "Save Screenshot into \n${F}" \
+        -i /usr/share/icons/Papirus/64x64/apps/applets-screenshooter.svg
 }
 
 screenshot_range() {
-    if grim -g "$(slurp)" "$F"; then
-        notify
-    fi
-}
-
-set -x
-
-screenshot_hypr_win() {
-    x="$1"
-    y="$2"
-    w="$3"
-    h="$4"
-    if grim -g "$x,$y ${w}x${h}" "$F"; then
+    local geom
+    geom=$(slurp) || return 0
+    [[ -n $geom ]] || return 0
+    mkdir -p -- "$OUT_DIR"
+    if grim -g "$geom" "$F"; then
         notify
     fi
 }
 
 screenshot_win() {
-    screenshot_hypr_win "$@"
-}
-
-notify() {
-    notify-send "Screenshot" "Save Screenshot into \n${F}" -i /usr/share/icons/Papirus/64x64/apps/applets-screenshooter.svg
+    local -a box=()
+    mapfile -t box < <(hyprctl activewindow -j | jq -r '.at[0]-5, .at[1]-5, .size[0]+10, .size[1]+30')
+    (( ${#box[@]} == 4 )) || return 1
+    mkdir -p -- "$OUT_DIR"
+    if grim -g "${box[0]},${box[1]} ${box[2]}x${box[3]}" "$F"; then
+        notify
+    fi
 }
 
 get_color() {
-    local c=$(grim -g "$(slurp -p)" -t ppm - | convert - -format '%[pixel:p{0,0}]' txt:- | tail -1 | awk '{print $3}')
-    local f="/tmp/$(date +%y-%m-%d_%H.%M.%S).png"
-    convert -size 100x100 xc:"$c" "$f"
+    local geom c
+    geom=$(slurp -p) || return 0
+    [[ -n $geom ]] || return 0
+    c=$(grim -g "$geom" -t ppm - | magick - -format '%[pixel:p{0,0}]' txt:- | awk 'END { print $3 }')
+    [[ -n $c ]] || return 1
 
-    notify-send -i "$f" Color "$c"
+    TMP_COLOR=$(mktemp --suffix=.png)
+    magick -size 100x100 "xc:${c}" "$TMP_COLOR"
+    notify-send -i "$TMP_COLOR" Color "$c"
 }
 
-if [ "$1" == "-w" ]; then
-    screenshot_win $(hyprctl activewindow -j | jq -c '.at[0]-5, .at[1]-5, .size[0]+10, .size[1]+30')
-elif [ "$1" == "-c" ]; then
-	get_color
-else
-    screenshot_range
-fi
+case ${1:-} in
+    -w) screenshot_win ;;
+    -c) get_color ;;
+    *)  screenshot_range ;;
+esac

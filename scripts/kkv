@@ -1,73 +1,91 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+: "${CHIN_PRIVATE_DIR:?CHIN_PRIVATE_DIR must be set}"
 
 export KV_FILE="$CHIN_PRIVATE_DIR/kkv/kkv"
 export NL="​⮰​"
 export SEP="==="
 
-export SHELL="/usr/bin/bash"
-export IS_MSYS="$(uname -o | grep '^Msys' >/dev/null)"
-export IS_WAYLAND=$(test -n "$WAYLAND_DISPLAY" && echo true || echo false)
+SHELL="$(command -v bash)"
+export SHELL
+
+if [[ $OSTYPE == msys* ]]; then
+    IS_MSYS=true
+else
+    IS_MSYS=false
+fi
+if [[ -n ${WAYLAND_DISPLAY:-} ]]; then
+    IS_WAYLAND=true
+else
+    IS_WAYLAND=false
+fi
+export IS_MSYS IS_WAYLAND
 
 init() {
-    set -eu
-
-    local k_dir="${KV_FILE%/kkv}"
-    mkdir -p "$k_dir" && cd "$k_dir"
+    local k_dir="${KV_FILE%/*}"
+    mkdir -p "$k_dir" && cd -- "$k_dir"
     git init
     touch kkv
-    git add .
+    git add kkv
     git commit -m "init"
 }
 
 _edit() {
-    cd "${KV_FILE%/*}"
-    git add .
-    git commit -m "backup"
-    vim "${KV_FILE}" </dev/tty >/dev/tty
+    cd -- "${KV_FILE%/*}" || return 1
+    "${EDITOR:-vim}" "$KV_FILE" </dev/tty >/dev/tty
+    git add -- "$KV_FILE"
+    if ! git diff --cached --quiet; then
+        git commit -m "update" >/dev/null
+    fi
 }
 export -f _edit
 
 _copy() {
-    local content
-    content="$(echo "$1" | grep -Eo '\{\{.*}}')"
-    [ -z "$content" ] && content="$1"
-    content="$(echo "$content" | sed 's/^{{//g;s/}}$//g' | sed -z "s/$NL/\n/g")"
+    local content="$1"
+    if [[ $content =~ \{\{(.*)\}\} ]]; then
+        content="${BASH_REMATCH[1]}"
+    fi
+    content="${content//"$NL"/$'\n'}"
 
     if $IS_MSYS; then
-        echo -n "$content" >/dev/clipboard
+        printf '%s' "$content" > /dev/clipboard
     elif $IS_WAYLAND; then
-        echo -n "$content" | wl-copy
+        printf '%s' "$content" | wl-copy
     fi
 }
 
-AWK_SCRIPT="$(
-    cat <<EOF
-BEGIN { COM="" }
-
+AWK_SCRIPT='
+BEGIN { COM = "" }
 {
-  if (\$0 == "$SEP") { print COM; COM="" }
-  else if (COM == "") { COM=\$0 }
-  else { COM=COM"$NL"\$0 }
+    if ($0 == sep) {
+        if (COM != "") print COM
+        COM = ""
+    } else if (COM == "") {
+        COM = $0
+    } else {
+        COM = COM nl $0
+    }
 }
-
-END { print COM }
-
-EOF
-)"
+END {
+    if (COM != "") print COM
+}
+'
 
 FZF_ARGS=(
     --preview-window=right:wrap
-    --preview="echo {} | sed -z 's/$NL/\n/g'"
+    --preview='printf "%s\n" {} | sed "s/$NL/\n/g"'
     --bind="alt-e:execute(_edit)+abort"
 )
 
-if [ "$1" = "init" ]; then
+if [[ ${1:-} == init ]]; then
     init
-    exit
+    exit 0
 fi
 
-RESULT="$(awk "$AWK_SCRIPT" "$KV_FILE" | fzf "${FZF_ARGS[@]}")"
-_copy "$RESULT"
+if RESULT="$(awk -v sep="$SEP" -v nl="$NL" "$AWK_SCRIPT" "$KV_FILE" | fzf "${FZF_ARGS[@]}")" && [[ -n $RESULT ]]; then
+    _copy "$RESULT"
+fi
 
 # For windows
 # ##!/usr/bin/env bash

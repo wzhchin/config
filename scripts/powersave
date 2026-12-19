@@ -11,13 +11,35 @@ set -euo pipefail
 #   - powerprofilesctl -> power-saver
 # Off restores the snapshot taken on the first on.
 
-STATE_FILE="${POWERSAVE_STATE:-${XDG_RUNTIME_DIR:-/tmp}/powersave.state}"
+if [[ -n ${POWERSAVE_STATE:-} ]]; then
+    STATE_FILE=$POWERSAVE_STATE
+elif [[ -n ${XDG_RUNTIME_DIR:-} ]]; then
+    STATE_FILE="${XDG_RUNTIME_DIR}/powersave.state"
+else
+    STATE_FILE="/tmp/powersave-${UID}.state"
+fi
 LOW_BRIGHTNESS="${POWERSAVE_BRIGHTNESS:-10%}"
 
-msg()  { printf '\033[32m==> %s %s\033[0m\n' "$(date +%H:%M:%S)" "$*"; }
-warn() { printf '\033[33m==> %s %s\033[0m\n' "$(date +%H:%M:%S)" "$*" >&2; }
-error(){ printf '\033[31m==> %s %s\033[0m\n' "$(date +%H:%M:%S)" "$*" >&2; }
-die()  { error "$@"; exit 1; }
+declare -A STATE=()
+STATE_LOADED=0
+SUDO_OK_CACHE=""
+SNAPSHOT_TMP=""
+declare -a CACHED_OUTPUT_ROWS=()
+OUTPUT_ROWS_LOADED=0
+
+msg()   { printf '\033[32m==> %(%H:%M:%S)T %s\033[0m\n' -1 "$*"; }
+warn()  { printf '\033[33m==> %(%H:%M:%S)T %s\033[0m\n' -1 "$*" >&2; }
+error() { printf '\033[31m==> %(%H:%M:%S)T %s\033[0m\n' -1 "$*" >&2; }
+die()   { error "$@"; exit 1; }
+
+_cleanup() {
+    if [[ -n ${SNAPSHOT_TMP:-} && -e $SNAPSHOT_TMP ]]; then
+        rm -f -- "$SNAPSHOT_TMP"
+    fi
+}
+trap _cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 _show_help() {
     cat <<'EOF'
@@ -34,21 +56,31 @@ Env:
 EOF
 }
 
-_need() {
-    command -v "$1" >/dev/null 2>&1 || die "missing $1"
+_sudo_ok() {
+    if [[ -z $SUDO_OK_CACHE ]]; then
+        if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            SUDO_OK_CACHE=1
+        else
+            SUDO_OK_CACHE=0
+        fi
+    fi
+    [[ $SUDO_OK_CACHE == 1 ]]
 }
 
-_sudo_ok() {
-    sudo -n true 2>/dev/null
+_gpu_dpm_path() {
+    local -a paths=()
+    local -
+    shopt -s nullglob
+    paths=(/sys/class/drm/card*/device/power_dpm_force_performance_level)
+    (( ${#paths[@]} > 0 )) || { REPLY=""; return 1; }
+    REPLY=${paths[0]}
 }
 
 _sysfs_read() {
     local path=$1
+    REPLY=""
     [[ -r $path ]] || return 1
-    local value
-    value=$(<"$path")
-    value=${value%%$'\n'}
-    printf '%s' "$value"
+    IFS= read -r REPLY < "$path" || [[ -n $REPLY ]]
 }
 
 _sysfs_write() {
@@ -56,12 +88,18 @@ _sysfs_write() {
     [[ -e $path ]] || return 1
 
     if [[ -w $path ]]; then
-        printf '%s\n' "$value" >"$path"
+        if ! printf '%s\n' "$value" >"$path"; then
+            warn "failed writing $path"
+            return 1
+        fi
         return 0
     fi
 
     if _sudo_ok; then
-        printf '%s\n' "$value" | sudo -n tee "$path" >/dev/null
+        if ! printf '%s\n' "$value" | sudo -n tee "$path" >/dev/null; then
+            warn "failed writing $path via sudo"
+            return 1
+        fi
         return 0
     fi
 
@@ -71,17 +109,18 @@ _sysfs_write() {
 
 _aspm_current() {
     local raw
-    raw=$(_sysfs_read /sys/module/pcie_aspm/parameters/policy) || return 1
+    _sysfs_read /sys/module/pcie_aspm/parameters/policy || { REPLY=""; return 1; }
+    raw=$REPLY
     if [[ $raw =~ \[([^]]+)\] ]]; then
-        printf '%s' "${BASH_REMATCH[1]}"
-        return 0
+        REPLY=${BASH_REMATCH[1]}
+    else
+        REPLY=$raw
     fi
-    printf '%s' "$raw"
 }
 
 _fmt_mode() {
-    local width=$1 height=$2 mhz=$3
-    printf '%sx%s@%d.%03d' "$width" "$height" "$((mhz / 1000))" "$((mhz % 1000))"
+    local width=$1 height=$2 mhz=$(( 10#$3 ))
+    printf -v REPLY '%sx%s@%d.%03d' "$width" "$height" "$((mhz / 1000))" "$((mhz % 1000))"
 }
 
 _output_rows() {
@@ -97,27 +136,70 @@ _output_rows() {
     '
 }
 
-_state_get() {
-    local key=$1
+_fetch_output_rows() {
+    (( OUTPUT_ROWS_LOADED )) && return 0
+
+    local raw line
+    if ! raw=$(_output_rows); then
+        warn "failed querying niri outputs"
+        return 1
+    fi
+
+    CACHED_OUTPUT_ROWS=()
+    while IFS= read -r line; do
+        [[ -n $line ]] && CACHED_OUTPUT_ROWS+=("$line")
+    done <<< "$raw"
+    OUTPUT_ROWS_LOADED=1
+}
+
+_load_state() {
+    STATE=()
+    STATE_LOADED=1
     [[ -f $STATE_FILE ]] || return 1
-    local line
-    line=$(grep -E "^${key}=" "$STATE_FILE" | tail -n1) || return 1
-    printf '%s' "${line#*=}"
+
+    local line key val
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $line == *=* ]] || continue
+        key=${line%%=*}
+        val=${line#*=}
+        STATE[$key]=$val
+    done < "$STATE_FILE"
 }
 
 _is_active() {
-    [[ $(_state_get ACTIVE 2>/dev/null || true) == 1 ]]
+    (( STATE_LOADED )) || _load_state || true
+    [[ ${STATE[ACTIVE]:-} == 1 ]]
 }
 
-_write_state() {
-    local tmp
-    tmp=$(mktemp "${STATE_FILE}.XXXXXX")
-    cat >"$tmp"
-    mv "$tmp" "$STATE_FILE"
+_validate_brightness() {
+    [[ $LOW_BRIGHTNESS =~ ^[0-9]+%?$ ]] || die "invalid POWERSAVE_BRIGHTNESS: $LOW_BRIGHTNESS"
+    if [[ $LOW_BRIGHTNESS == *% ]]; then
+        local pct=$(( 10#${LOW_BRIGHTNESS%\%} ))
+        (( pct <= 100 )) || die "invalid POWERSAVE_BRIGHTNESS percentage: $LOW_BRIGHTNESS"
+    fi
+}
+
+_with_lock() {
+    local lock_file="${STATE_FILE}.lock"
+    [[ $lock_file == */* ]] && mkdir -p -- "${lock_file%/*}"
+
+    if command -v flock >/dev/null 2>&1; then
+        local lock_fd rc=0
+        exec {lock_fd}>"$lock_file"
+        flock -x -w 10 "$lock_fd" || die "timed out waiting for lock: $lock_file"
+        "$@" || rc=$?
+        exec {lock_fd}>&-
+        return "$rc"
+    fi
+
+    "$@"
 }
 
 _snapshot() {
-    local brightness profile gpu aspm name width height cur_mhz low_mhz
+    local brightness profile gpu gpu_path aspm row name width height cur_mhz low_mhz
+
+    [[ $STATE_FILE == */* ]] && mkdir -p -- "${STATE_FILE%/*}"
+    SNAPSHOT_TMP=$(mktemp "${STATE_FILE}.XXXXXX")
 
     {
         printf 'ACTIVE=1\n'
@@ -132,56 +214,71 @@ _snapshot() {
             [[ -n $profile ]] && printf 'POWER_PROFILE=%s\n' "$profile"
         fi
 
-        gpu=$(_sysfs_read /sys/class/drm/card1/device/power_dpm_force_performance_level 2>/dev/null || true)
-        [[ -n $gpu ]] && printf 'GPU_DPM=%s\n' "$gpu"
+        gpu_path=${| _gpu_dpm_path || true; }
+        if [[ -n $gpu_path ]]; then
+            gpu=${| _sysfs_read "$gpu_path" || true; }
+            [[ -n $gpu ]] && printf 'GPU_DPM=%s\n' "$gpu"
+        fi
 
-        aspm=$(_aspm_current 2>/dev/null || true)
+        aspm=${| _aspm_current || true; }
         [[ -n $aspm ]] && printf 'ASPM=%s\n' "$aspm"
 
         if command -v niri >/dev/null 2>&1; then
-            while IFS=$'\t' read -r name width height cur_mhz low_mhz; do
-                [[ -n $name ]] || continue
-                printf 'MODE_%s=%s\n' "$name" "$(_fmt_mode "$width" "$height" "$cur_mhz")"
-            done < <(_output_rows)
+            if command -v jq >/dev/null 2>&1; then
+                if _fetch_output_rows; then
+                    for row in "${CACHED_OUTPUT_ROWS[@]}"; do
+                        IFS=$'\t' read -r name width height cur_mhz low_mhz <<< "$row"
+                        [[ -n $name ]] || continue
+                        printf 'MODE_%s=%s\n' "$name" "${| _fmt_mode "$width" "$height" "$cur_mhz"; }"
+                    done
+                fi
+            else
+                warn "skip output snapshot (no jq)"
+            fi
         fi
-    } | _write_state
+    } > "$SNAPSHOT_TMP"
+
+    mv -- "$SNAPSHOT_TMP" "$STATE_FILE"
+    SNAPSHOT_TMP=""
+    STATE_LOADED=0
 }
 
 _apply_outputs_low() {
-    local name width height cur_mhz low_mhz cur_mode low_mode
+    local row name width height cur_mhz low_mhz cur_mode low_mode
 
     command -v niri >/dev/null 2>&1 || { warn "skip outputs (no niri)"; return 0; }
     command -v jq >/dev/null 2>&1 || { warn "skip outputs (no jq)"; return 0; }
+    _fetch_output_rows || return 0
 
-    while IFS=$'\t' read -r name width height cur_mhz low_mhz; do
+    for row in "${CACHED_OUTPUT_ROWS[@]}"; do
+        IFS=$'\t' read -r name width height cur_mhz low_mhz <<< "$row"
         [[ -n $name ]] || continue
-        cur_mode=$(_fmt_mode "$width" "$height" "$cur_mhz")
-        low_mode=$(_fmt_mode "$width" "$height" "$low_mhz")
+        cur_mode=${| _fmt_mode "$width" "$height" "$cur_mhz"; }
+        low_mode=${| _fmt_mode "$width" "$height" "$low_mhz"; }
         if [[ $cur_mode == "$low_mode" ]]; then
             msg "-> $name already $cur_mode"
             continue
         fi
         msg "-> $name $cur_mode -> $low_mode"
         niri msg output "$name" mode "$low_mode" || warn "failed niri mode $name $low_mode"
-    done < <(_output_rows)
+    done
 }
 
 _restore_outputs() {
-    local line name mode
+    local key name mode
 
     command -v niri >/dev/null 2>&1 || return 0
 
-    while IFS= read -r line; do
-        case $line in
-            MODE_*=*)
-                name=${line#MODE_}
-                name=${name%%=*}
-                mode=${line#*=}
+    for key in "${!STATE[@]}"; do
+        case $key in
+            MODE_*)
+                name=${key#MODE_}
+                mode=${STATE[$key]}
                 msg "-> $name -> $mode"
                 niri msg output "$name" mode "$mode" || warn "failed niri mode $name $mode"
                 ;;
         esac
-    done <"$STATE_FILE"
+    done
 }
 
 _apply_brightness_low() {
@@ -189,13 +286,22 @@ _apply_brightness_low() {
 
     command -v brightnessctl >/dev/null 2>&1 || { warn "skip backlight (no brightnessctl)"; return 0; }
 
-    current=$(brightnessctl -c backlight g)
-    max=$(brightnessctl -c backlight m)
+    if ! current=$(brightnessctl -c backlight g 2>/dev/null) || [[ ! $current =~ ^[0-9]+$ ]]; then
+        warn "failed reading current backlight"
+        return 0
+    fi
+    if ! max=$(brightnessctl -c backlight m 2>/dev/null) || [[ ! $max =~ ^[0-9]+$ ]]; then
+        warn "failed reading max backlight"
+        return 0
+    fi
+
+    current=$(( 10#$current ))
+    max=$(( 10#$max ))
 
     if [[ $LOW_BRIGHTNESS == *% ]]; then
-        target=$((max * ${LOW_BRIGHTNESS%\%} / 100))
+        target=$(( max * 10#${LOW_BRIGHTNESS%\%} / 100 ))
     else
-        target=$LOW_BRIGHTNESS
+        target=$(( 10#$LOW_BRIGHTNESS ))
     fi
 
     if (( current <= target )); then
@@ -204,28 +310,29 @@ _apply_brightness_low() {
     fi
 
     msg "-> backlight ${current} -> ${LOW_BRIGHTNESS}"
-    brightnessctl -c backlight -q s "$LOW_BRIGHTNESS"
+    brightnessctl -c backlight -q s "$LOW_BRIGHTNESS" || warn "failed setting backlight to $LOW_BRIGHTNESS"
 }
 
 _restore_brightness() {
-    local brightness
-    brightness=$(_state_get BRIGHTNESS) || return 0
+    local brightness="${STATE[BRIGHTNESS]:-}"
+    [[ -n $brightness ]] || return 0
     command -v brightnessctl >/dev/null 2>&1 || return 0
     msg "-> backlight -> ${brightness}"
-    brightnessctl -c backlight -q s "$brightness"
+    brightnessctl -c backlight -q s "$brightness" || warn "failed restoring backlight to $brightness"
 }
 
 _apply_gpu_low() {
-    local path=/sys/class/drm/card1/device/power_dpm_force_performance_level
-    [[ -e $path ]] || { msg "-> gpu dpm absent"; return 0; }
+    local path=${| _gpu_dpm_path || true; }
+    [[ -n $path ]] || { msg "-> gpu dpm absent"; return 0; }
     msg "-> gpu dpm -> low"
     _sysfs_write "$path" low || true
 }
 
 _restore_gpu() {
-    local gpu path=/sys/class/drm/card1/device/power_dpm_force_performance_level
-    gpu=$(_state_get GPU_DPM) || return 0
-    [[ -e $path ]] || return 0
+    local gpu="${STATE[GPU_DPM]:-}"
+    [[ -n $gpu ]] || return 0
+    local path=${| _gpu_dpm_path || true; }
+    [[ -n $path ]] || return 0
     msg "-> gpu dpm -> ${gpu}"
     _sysfs_write "$path" "$gpu" || true
 }
@@ -238,8 +345,9 @@ _apply_aspm_low() {
 }
 
 _restore_aspm() {
-    local aspm path=/sys/module/pcie_aspm/parameters/policy
-    aspm=$(_state_get ASPM) || return 0
+    local aspm="${STATE[ASPM]:-}"
+    [[ -n $aspm ]] || return 0
+    local path=/sys/module/pcie_aspm/parameters/policy
     [[ -e $path ]] || return 0
     msg "-> aspm -> ${aspm}"
     _sysfs_write "$path" "$aspm" || true
@@ -248,22 +356,23 @@ _restore_aspm() {
 _apply_profile_low() {
     command -v powerprofilesctl >/dev/null 2>&1 || return 0
     msg "-> power profile -> power-saver"
-    powerprofilesctl set power-saver
+    powerprofilesctl set power-saver || warn "failed setting power profile to power-saver"
 }
 
 _restore_profile() {
-    local profile
-    profile=$(_state_get POWER_PROFILE) || return 0
+    local profile="${STATE[POWER_PROFILE]:-}"
+    [[ -n $profile ]] || return 0
     command -v powerprofilesctl >/dev/null 2>&1 || return 0
     msg "-> power profile -> ${profile}"
-    powerprofilesctl set "$profile"
+    powerprofilesctl set "$profile" || warn "failed restoring power profile to $profile"
 }
 
 _cmd_on() {
+    _validate_brightness
+
     if _is_active; then
         msg "already on, keeping snapshot at $STATE_FILE"
     else
-        _need jq
         _snapshot
         msg "snapshot $STATE_FILE"
     fi
@@ -285,7 +394,9 @@ _cmd_off() {
     _restore_gpu
     _restore_aspm
 
-    rm -f "$STATE_FILE"
+    rm -f -- "$STATE_FILE"
+    STATE=()
+    STATE_LOADED=0
     msg "powersave off"
 }
 
@@ -298,7 +409,7 @@ _cmd_toggle() {
 }
 
 _cmd_status() {
-    local brightness gpu aspm profile name width height cur_mhz low_mhz
+    local brightness gpu gpu_path aspm profile row name width height cur_mhz low_mhz
 
     if _is_active; then
         printf 'active: yes (%s)\n' "$STATE_FILE"
@@ -316,33 +427,40 @@ _cmd_status() {
         [[ -n $profile ]] && printf 'profile: %s\n' "$profile"
     fi
 
-    gpu=$(_sysfs_read /sys/class/drm/card1/device/power_dpm_force_performance_level 2>/dev/null || true)
-    [[ -n $gpu ]] && printf 'gpu dpm: %s\n' "$gpu"
+    gpu_path=${| _gpu_dpm_path || true; }
+    if [[ -n $gpu_path ]]; then
+        gpu=${| _sysfs_read "$gpu_path" || true; }
+        [[ -n $gpu ]] && printf 'gpu dpm: %s\n' "$gpu"
+    fi
 
-    aspm=$(_aspm_current 2>/dev/null || true)
+    aspm=${| _aspm_current || true; }
     [[ -n $aspm ]] && printf 'aspm: %s\n' "$aspm"
 
     if command -v niri >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
-        while IFS=$'\t' read -r name width height cur_mhz low_mhz; do
-            [[ -n $name ]] || continue
-            printf 'output %s: %s (low %s)\n' \
-                "$name" \
-                "$(_fmt_mode "$width" "$height" "$cur_mhz")" \
-                "$(_fmt_mode "$width" "$height" "$low_mhz")"
-        done < <(_output_rows)
+        if _fetch_output_rows; then
+            for row in "${CACHED_OUTPUT_ROWS[@]}"; do
+                IFS=$'\t' read -r name width height cur_mhz low_mhz <<< "$row"
+                [[ -n $name ]] || continue
+                printf 'output %s: %s (low %s)\n' \
+                    "$name" \
+                    "${| _fmt_mode "$width" "$height" "$cur_mhz"; }" \
+                    "${| _fmt_mode "$width" "$height" "$low_mhz"; }"
+            done
+        fi
     fi
 }
 
 _main() {
-    local cmd=${1:-}
+    (( $# <= 1 )) || die "unexpected extra arguments: ${*:2}"
 
+    local cmd=${1:-}
     case $cmd in
-        on|low) _cmd_on ;;
-        off|high|restore) _cmd_off ;;
-        toggle) _cmd_toggle ;;
-        status) _cmd_status ;;
+        on|low)            _with_lock _cmd_on ;;
+        off|high|restore)  _with_lock _cmd_off ;;
+        toggle)            _with_lock _cmd_toggle ;;
+        status)            _cmd_status ;;
         -h|--help|help|'') _show_help ;;
-        *) die "unknown command: $cmd" ;;
+        *)                 die "unknown command: $cmd" ;;
     esac
 }
 

@@ -1,46 +1,72 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 # Use ffmpeg to compress videos;
 # For windows, download bin from https://www.gyan.dev/ffmpeg/builds/, **FULL** version;
 
 gpu() {
-    local input_file="$1"
-    local output_file="$2"
+    local input_file=$1
+    local output_file=$2
 
-    # Check if input and output files are the same
-    if [ "$input_file" = "$output_file" ]; then
-        echo "Source and output files are the same."
+    if [[ $input_file == "$output_file" ]]; then
+        printf 'Source and output files are the same.\n' >&2
         exit 1
     fi
 
-    echo "=================== " ffmpeg -i "$input_file" -vcodec h264_nvenc -crf 18 -c:a copy "${ffmpeg_args[@]}" "$output_file"
-    ffmpeg -i "$input_file" -vcodec h264_nvenc -crf 18 -c:a copy "${ffmpeg_args[@]}" "$output_file"
-    echo "=================== "
+    local -a cmd=(
+        ffmpeg -i "$input_file"
+        -c:v h264_nvenc -rc vbr -cq 18
+        -c:a copy
+        "${ffmpeg_args[@]}"
+        "$output_file"
+    )
+    printf '=================== %s\n' "${cmd[*]}"
+    "${cmd[@]}"
+    printf '===================\n'
 }
 
 INPUT_FILE=""
 OUTPUT_FILE=""
+ffmpeg_args=()
 
-while [[ "$#" -gt 0 ]]; do
+while (( $# > 0 )); do
     case $1 in
-        -i) INPUT_FILE="$2"; shift ;;
-        -o) OUTPUT_FILE="$2"; shift ;;
-        *) ffmpeg_args+=("$1") ;;  # Collect any other ffmpeg arguments
+        -i)
+            (( $# >= 2 )) || { printf 'error: -i requires an argument\n' >&2; exit 1; }
+            INPUT_FILE=$2
+            shift 2
+            ;;
+        -o)
+            (( $# >= 2 )) || { printf 'error: -o requires an argument\n' >&2; exit 1; }
+            OUTPUT_FILE=$2
+            shift 2
+            ;;
+        *)
+            ffmpeg_args+=("$1")
+            shift
+            ;;
     esac
-    shift
 done
 
-# Check if input file is provided
-if [ x = "x$INPUT_FILE" ]; then
-    echo "Input file not provided. Use -i to specify the input."
+if [[ -z $INPUT_FILE ]]; then
+    printf 'Input file not provided. Use -i to specify the input.\n' >&2
     exit 1
 fi
 
-# Set default output file if not provided
-if [ -z "$OUTPUT_FILE" ]; then
-    OUTPUT_FILE="${INPUT_FILE%.*}_out.${INPUT_FILE##*.}"
+if [[ -z $OUTPUT_FILE ]]; then
+    dir=""
+    base=$INPUT_FILE
+    if [[ $INPUT_FILE == */* ]]; then
+        dir=${INPUT_FILE%/*}/
+        base=${INPUT_FILE##*/}
+    fi
+    if [[ $base == ?*.* ]]; then
+        OUTPUT_FILE="${dir}${base%.*}_out.${base##*.}"
+    else
+        OUTPUT_FILE="${dir}${base}_out.mp4"
+    fi
 fi
 
-echo "in: $INPUT_FILE"
-echo "OUT: $OUTPUT_FILE"
+printf 'in: %s\n' "$INPUT_FILE"
+printf 'OUT: %s\n' "$OUTPUT_FILE"
 gpu "$INPUT_FILE" "$OUTPUT_FILE"

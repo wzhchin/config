@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_PATH=$(realpath -- "${BASH_SOURCE[0]}")
+SCRIPT_DIR=${SCRIPT_PATH%/*}
 
-bash $SCRIPT_DIR/../chnots-cli/bootstrap.sh "$@"
+exec bash "$SCRIPT_DIR/../chnots-cli/bootstrap.sh" "$@"

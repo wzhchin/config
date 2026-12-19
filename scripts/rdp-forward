@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-set -x
+GUEST_IP="${1:-192.168.122.173}"
 
-GUEST_IP="192.168.122.173"
-
-socat TCP-LISTEN:13389,fork TCP:$GUEST_IP:3389 &!
+setsid -f socat "TCP-LISTEN:13389,reuseaddr,fork" "TCP:${GUEST_IP}:3389" >/dev/null 2>&1

@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-[ -e "c:/Windows" ] && _meld="C:/Program Files/Meld/Meld.exe" || _meld="meld"
+if [[ -e "c:/Windows" ]]; then
+    _meld="C:/Program Files/Meld/Meld.exe"
+else
+    _meld="meld"
+fi
 
-"$_meld" "$@"
+exec "$_meld" "$@"

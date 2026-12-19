@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 _yymm-dd() {
-  local fn="$1"
-  local prefix=$(date +"%y%m-%d" -d "@$(stat -c "%Y" "$fn")")
+    local fn=$1 dir="" base=$1 mtime prefix dst
+    if [[ $fn == */* ]]; then
+        dir=${fn%/*}/
+        base=${fn##*/}
+    fi
 
-  if [[ "$fn" =~ ^[0-9]{4}-[0-9]{2}- ]] || [[ "$fn" =~ ^0- ]]; then
-    :
-  else
-    echo "-> $fn ${prefix}-${fn}"
-    mv "$fn" "${prefix}-${fn}"
-  fi
+    if [[ $base =~ ^[0-9]{4}-[0-9]{2}- ]] || [[ $base =~ ^0- ]]; then
+        return 0
+    fi
+
+    mtime=${ stat -c '%Y' -- "$fn"; }
+    printf -v prefix '%(%y%m-%d)T' "$mtime"
+    dst="${dir}${prefix}-${base}"
+    printf -- '-> %s %s\n' "$fn" "$dst"
+    mv -n -- "$fn" "$dst"
 }
 
 for i in "$@"; do
-  _yymm-dd "$i"
+    _yymm-dd "$i"
 done

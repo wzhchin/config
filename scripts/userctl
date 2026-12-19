@@ -18,19 +18,29 @@ EOF
 }
 
 cmd_reg() {
-    local name="$1"
+    local name="${1%.service}"
     local command="$2"
-    local unit_dir="$HOME/.config/systemd/user"
+    local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
     local unit_file="$unit_dir/${name}.service"
 
-    if [[ -z "$name" || -z "$command" ]]; then
-        echo "Error: name and command are required." >&2
-        echo "Usage: userctl reg <name> <command>" >&2
+    if [[ -z $name || -z $command ]]; then
+        printf 'Error: name and command are required.\n' >&2
+        printf 'Usage: userctl reg <name> <command>\n' >&2
+        exit 1
+    fi
+
+    if [[ ! $name =~ ^[A-Za-z0-9_.@-]+$ ]]; then
+        printf "Error: invalid service name '%s'. Allowed characters: A-Za-z0-9_.@-\n" "$name" >&2
+        exit 1
+    fi
+
+    if [[ -e $unit_file ]]; then
+        printf "Error: unit file '%s' already exists.\n" "$unit_file" >&2
         exit 1
     fi
 
     if systemctl --user is-active "$name.service" &>/dev/null; then
-        echo "Error: service '$name' is already running." >&2
+        printf "Error: service '%s' is already running.\n" "$name" >&2
         exit 1
     fi
 
@@ -53,13 +63,15 @@ EOF
     systemctl --user daemon-reload
     systemctl --user enable --now "$name.service"
 
-    echo ""
-    echo "✓ Service '$name' registered and started."
-    echo "  Unit file: $unit_file"
-    echo ""
-    echo "  To modify the service, edit the file above, then:"
-    echo "    userctl daemon-reload"
-    echo "    userctl restart $name.service"
+    cat <<EOF
+
+✓ Service '$name' registered and started.
+  Unit file: $unit_file
+
+  To modify the service, edit the file above, then:
+    userctl daemon-reload
+    userctl restart $name.service
+EOF
 }
 
 if [[ $# -eq 0 ]]; then
@@ -69,15 +81,22 @@ fi
 
 case "$1" in
     reg)
-        if [[ $# -lt 3 ]]; then
-            echo "Error: reg requires <name> and <command>." >&2
-            echo "Usage: userctl reg <name> <command>" >&2
+        if [[ $# -ne 3 ]]; then
+            printf 'Error: reg requires exactly <name> and <command> (quote <command> if it contains spaces).\n' >&2
+            printf 'Usage: userctl reg <name> <command>\n' >&2
             exit 1
         fi
         cmd_reg "$2" "$3"
         ;;
-    -h|--help|help)
+    -h|--help)
         usage
+        ;;
+    help)
+        if [[ $# -eq 1 ]]; then
+            usage
+        else
+            exec systemctl --user "$@"
+        fi
         ;;
     *)
         exec systemctl --user "$@"

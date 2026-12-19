@@ -1,64 +1,54 @@
 #!/usr/bin/env bash
 
-set -eu
+set -euo pipefail
 
 PRIENV_DIR="${CHIN_PRIVATE_DIR:-$HOME/.private}/prienv"
-PRIENV_REBOOT_CACHE="${XDG_RUNTIME_DIR:-${TEMP:-/tmp}}/prienv"
+PRIENV_REBOOT_CACHE="${XDG_RUNTIME_DIR:-/tmp/prienv-${UID}}/prienv"
+
+_validate_file() {
+    local file="$1"
+    if [[ -z $file || $file == */* || $file == . || $file == .. ]]; then
+        printf 'Invalid file name: %s\n' "$file" >&2
+        exit 1
+    fi
+}
 
 _get_category() {
     local file="$1"
     case "$file" in
-        pub_*) echo "public" ;;
-        reb_*) echo "reboot" ;;
-        *)     echo "agent" ;;
+        pub_*) printf 'public\n' ;;
+        reb_*) printf 'reboot\n' ;;
+        *)     printf 'agent\n' ;;
     esac
 }
 
 _ensure_git() {
-    [ -d "$PRIENV_DIR/.git" ] || git init "$PRIENV_DIR" >&2
+    [[ -d "$PRIENV_DIR/.git" ]] || git init "$PRIENV_DIR" >&2
 }
 
 _get_cached_passphrase() {
-    local file="$1"
-    local cache_file="$PRIENV_REBOOT_CACHE/$file.pass"
-    [ -f "$cache_file" ] && cat "$cache_file" && return 0
-    return 1
+    local cache_file="$PRIENV_REBOOT_CACHE/$1.pass"
+    [[ -f $cache_file ]] || return 1
+    printf '%s' "$(<"$cache_file")"
 }
 
 _cache_passphrase() {
     local file="$1"
     local passphrase="$2"
-    mkdir -p "$PRIENV_REBOOT_CACHE"
-    chmod 700 "$PRIENV_REBOOT_CACHE"
-    printf '%s' "$passphrase" > "$PRIENV_REBOOT_CACHE/$file.pass"
-    chmod 600 "$PRIENV_REBOOT_CACHE/$file.pass"
+    mkdir -p -m 700 "$PRIENV_REBOOT_CACHE"
+    (umask 077; printf '%s' "$passphrase" > "$PRIENV_REBOOT_CACHE/$file.pass")
+}
+
+_invalidate_cached_passphrase() {
+    rm -f -- "$PRIENV_REBOOT_CACHE/$1.pass"
 }
 
 _prompt_passphrase() {
     local file="$1"
-    local passphrase
-    read -rs -p "Passphrase for $file: " passphrase < /dev/tty
-    echo "" >&2
+    local passphrase=""
+    IFS= read -rs -p "Passphrase for $file: " passphrase < /dev/tty
+    printf '\n' >&2
     printf '%s' "$passphrase"
-}
-
-_resolve_passphrase() {
-    local file="$1"
-    local category="$2"
-    case "$category" in
-        public) echo "" ;;
-        reboot)
-            local passphrase
-            if passphrase=$(_get_cached_passphrase "$file"); then
-                printf '%s' "$passphrase"
-            else
-                passphrase=$(_prompt_passphrase "$file")
-                _cache_passphrase "$file" "$passphrase"
-                printf '%s' "$passphrase"
-            fi
-            ;;
-        *) echo "" ;;
-    esac
 }
 
 _decrypt() {
@@ -67,15 +57,15 @@ _decrypt() {
     local passphrase="${3:-}"
     case "$category" in
         public)
-            cat "$filepath"
+            cat -- "$filepath"
             ;;
         reboot)
             gpg --batch --yes --quiet --pinentry-mode loopback \
-                --passphrase-fd 3 --decrypt "$filepath" \
+                --passphrase-fd 3 --decrypt -- "$filepath" \
                 3<<<"$passphrase" 2>/dev/null
             ;;
         *)
-            gpg --batch --yes --quiet --decrypt "$filepath" 2>/dev/null
+            gpg --batch --yes --quiet --decrypt -- "$filepath" 2>/dev/null
             ;;
     esac
 }
@@ -98,8 +88,42 @@ _encrypt() {
     esac
 }
 
+# Decrypt $filepath to $out_file, verifying passphrase before caching it.
+# Sets caller's nameref $4 to the verified passphrase (for reboot category).
+_decrypt_to_file() {
+    local file="$1" filepath="$2" category="$3" out_file="$4"
+    local -n out_pass=$5
+    out_pass=""
+
+    if [[ $category != reboot ]]; then
+        _decrypt "$filepath" "$category" > "$out_file"
+        return
+    fi
+
+    local cached_pass=""
+    if cached_pass=$(_get_cached_passphrase "$file"); then
+        if _decrypt "$filepath" "$category" "$cached_pass" > "$out_file"; then
+            out_pass="$cached_pass"
+            return 0
+        fi
+        _invalidate_cached_passphrase "$file"
+    fi
+
+    local prompted_pass=""
+    prompted_pass=$(_prompt_passphrase "$file")
+    if _decrypt "$filepath" "$category" "$prompted_pass" > "$out_file"; then
+        _cache_passphrase "$file" "$prompted_pass"
+        out_pass="$prompted_pass"
+        return 0
+    fi
+
+    printf 'Decryption failed for %s\n' "$file" >&2
+    return 1
+}
+
 _usage() {
-    cat <<EOF
+    local code="${1:-1}"
+    cat <<'EOF'
 Usage:
   prienv get FILE KEY       Decrypt and print value of KEY
   prienv edit FILE          Decrypt, open editor, re-encrypt and commit
@@ -110,62 +134,98 @@ File categories (by prefix):
   reb_*  Reboot    - encrypted, passphrase cached until reboot
   *_     Agent     - encrypted, passphrase cached by gpg-agent (default TTL)
 EOF
-    exit 1
+    exit "$code"
 }
 
 cmd_get() {
     local file="$1"
     local key="$2"
+    _validate_file "$file"
+
+    if [[ ! $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        printf 'Invalid key name: %s\n' "$key" >&2
+        exit 1
+    fi
+
     local filepath="$PRIENV_DIR/$file"
-    local category
-    category=$(_get_category "$file")
+    [[ -f $filepath ]] || { printf 'File not found: %s\n' "$filepath" >&2; exit 1; }
 
-    [ -f "$filepath" ] || { echo "File not found: $filepath" >&2; exit 1; }
+    local category="${ _get_category "$file"; }"
+    local tmpdir plain_file passphrase=""
+    tmpdir=$(umask 077; mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/prienv-get.XXXXXX")
+    trap 'rm -rf -- "${tmpdir:-}"' EXIT
+    plain_file="$tmpdir/plain"
 
-    local passphrase
-    passphrase=$(_resolve_passphrase "$file" "$category")
+    _decrypt_to_file "$file" "$filepath" "$category" "$plain_file" passphrase
 
-    local content
-    content=$(_decrypt "$filepath" "$category" "$passphrase")
+    local content value
+    content=$(<"$plain_file")
+    value=$(
+        set -- "$content" "$key"
+        unset file key filepath category tmpdir plain_file passphrase content value PRIENV_DIR PRIENV_REBOOT_CACHE
+        eval "$1"
+        printf '%s' "${!2:-}"
+    )
 
-    eval "$content"
-    local value="${!key:-}"
-    [ -z "$value" ] && { echo "KEY: $key not found or empty" >&2; exit 1; }
-    printf "%s" "$value"
+    if [[ -z $value ]]; then
+        printf 'KEY: %s not found or empty\n' "$key" >&2
+        exit 1
+    fi
+    printf '%s' "$value"
 }
 
 cmd_edit() {
     local file="$1"
+    _validate_file "$file"
+
     local filepath="$PRIENV_DIR/$file"
-    local category
-    category=$(_get_category "$file")
+    local category="${ _get_category "$file"; }"
     _ensure_git
 
-    local passphrase
-    passphrase=$(_resolve_passphrase "$file" "$category")
+    local tmpdir old_plain new_plain new_enc
+    tmpdir=$(umask 077; mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/prienv-edit.XXXXXX")
+    trap 'rm -rf -- "${tmpdir:-}"' EXIT
+    old_plain="$tmpdir/old"
+    new_plain="$tmpdir/new"
+    new_enc="$tmpdir/enc"
 
-    local old_content=""
-    [ -f "$filepath" ] && old_content=$(cat "$filepath")
-
-    local new_content
-    if [ -f "$filepath" ]; then
-        new_content=$(_decrypt "$filepath" "$category" "$passphrase" \
-            | vipe \
-            | _encrypt "$category" "$passphrase")
+    local passphrase="" needs_cache=0
+    if [[ -f $filepath ]]; then
+        _decrypt_to_file "$file" "$filepath" "$category" "$old_plain" passphrase
+        vipe < "$old_plain" > "$new_plain"
+        if cmp -s "$old_plain" "$new_plain"; then
+            printf 'No changes.\n' >&2
+            return 0
+        fi
     else
-        new_content=$(vipe | _encrypt "$category" "$passphrase")
+        if [[ $category == reboot ]]; then
+            if ! passphrase=$(_get_cached_passphrase "$file"); then
+                passphrase=$(_prompt_passphrase "$file")
+                needs_cache=1
+            fi
+        fi
+        vipe < /dev/null > "$new_plain"
+        if [[ ! -s $new_plain ]]; then
+            printf 'No changes.\n' >&2
+            return 0
+        fi
     fi
 
-    [ "$new_content" = "$old_content" ] && { echo "No changes." >&2; return; }
+    _encrypt "$category" "$passphrase" < "$new_plain" > "$new_enc"
+    if (( needs_cache )); then
+        _cache_passphrase "$file" "$passphrase"
+    fi
 
-    printf "%s" "$new_content" > "$filepath"
-    git -C "$PRIENV_DIR" add "$file"
-    git -C "$PRIENV_DIR" commit -m "update $file" >&2
+    cat -- "$new_enc" > "$filepath"
+    git -C "$PRIENV_DIR" add -- "$file"
+    if ! git -C "$PRIENV_DIR" diff --cached --quiet; then
+        git -C "$PRIENV_DIR" commit -m "update $file" >&2
+    fi
 }
 
 case "${1:-}" in
-    get)  [ $# -eq 3 ] || _usage; cmd_get "$2" "$3" ;;
-    edit) [ $# -eq 2 ] || _usage; cmd_edit "$2" ;;
-    -h|--help) _usage ;;
-    *)    [ $# -eq 2 ] || _usage; cmd_get "$1" "$2" ;;
+    get)       [[ $# -eq 3 ]] || _usage 1; cmd_get "$2" "$3" ;;
+    edit)      [[ $# -eq 2 ]] || _usage 1; cmd_edit "$2" ;;
+    -h|--help) _usage 0 ;;
+    *)         [[ $# -eq 2 ]] || _usage 1; cmd_get "$1" "$2" ;;
 esac

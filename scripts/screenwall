@@ -1,46 +1,48 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
 IMAGE_FILE=""
-OUTPUT=""
 INTERVAL_SECONDS=10
 ARGS=()
 
 show_wall() {
-    local image="$1"
-    echo "$image"
+    local image=$1
+    printf '%s\n' "$image"
     awww img \
-         --resize crop \
-         --transition-type push-right \
-         --transition-duration 2 \
-         "${ARGS[@]}" \
-         "$image"
-
+        --resize crop \
+        --transition-type push-right \
+        --transition-duration 2 \
+        "${ARGS[@]}" \
+        "$image"
 }
 
-while [ $# -gt 0 ]; do
+while (( $# > 0 )); do
     case $1 in
         -o)
-            shift
-            ARGS+=("--outputs" "$1")
+            (( $# >= 2 )) || { printf 'error: -o requires an argument\n' >&2; exit 1; }
+            ARGS+=("--outputs" "$2")
+            shift 2
             ;;
         *)
-            IMAGE_FILE="$1"
+            IMAGE_FILE=$1
+            shift
             ;;
     esac
-    shift
 done
 
-if [ -z "$IMAGE_FILE" ]; then
+if [[ -z $IMAGE_FILE ]]; then
+    printf 'usage: %s [-o <output>] <image-or-dir>\n' "${0##*/}" >&2
     exit 1
-elif [ -f "$IMAGE_FILE" ]; then
+elif [[ -f $IMAGE_FILE ]]; then
     show_wall "$IMAGE_FILE"
-elif [ -d "$IMAGE_FILE" ]; then
+elif [[ -d $IMAGE_FILE ]]; then
     while true; do
-        find "${IMAGE_FILE}" -type f | sort -R | while read image; do
+        while IFS= read -r -d '' image; do
             show_wall "$image"
             sleep "$INTERVAL_SECONDS"
-        done
+        done < <(find "$IMAGE_FILE" -type f -print0 | shuf -z)
     done
+else
+    printf 'error: not a file or directory: %s\n' "$IMAGE_FILE" >&2
+    exit 1
 fi

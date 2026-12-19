@@ -1,176 +1,262 @@
 #!/usr/bin/env bash
 
+set -uo pipefail
+
 NAME_LEN=12
 VALUE_LEN=66
 
 _split() {
-    local len value
-    len=$1
-    value="$2"
+    local -i max_len=$1
+    local input="$2"
+    local -n out=$3
+    out=()
 
-    echo "$value" | awk -v max_length=$len '{
-    words = split($0, arr, " ");
-    current_line = arr[1];
-    for (i = 2; i <= words; i++) {
-        if (length(current_line) + length(arr[i]) + 1 <= max_length) {
-            current_line = current_line " " arr[i];
-        } else {
-            print current_line
-            if (length(arr[i]) > max_length) {
-                current_line="";
-                split_word = arr[i];
-                while (length(split_word) > max_length) {
-                    split_length = max_length - length(current_line) - 1;
-                    print substr(split_word, 1, split_length);
-                    split_word = substr(split_word, split_length + 1);
-                }
-                current_line = split_word;
-            } else {
-                current_line = arr[i];
-            }
-        }
-    }
-    print current_line;
-    }'
+    local line word current
+    local -a words
+    while IFS= read -r line || [[ -n $line ]]; do
+        if [[ -z $line ]]; then
+            out+=("")
+            continue
+        fi
+        read -ra words <<< "$line"
+        if (( ${#words[@]} == 0 )); then
+            out+=("")
+            continue
+        fi
+        current=""
+        for word in "${words[@]}"; do
+            if [[ -n $current ]] && (( ${#current} + 1 + ${#word} <= max_len )); then
+                current+=" $word"
+            else
+                [[ -n $current ]] && out+=("$current")
+                while (( ${#word} > max_len )); do
+                    out+=("${word:0:max_len}")
+                    word="${word:max_len}"
+                done
+                current="$word"
+            fi
+        done
+        out+=("$current")
+    done <<< "$input"
+
+    (( ${#out[@]} == 0 )) && out+=("")
 }
 
 echo_line() {
-    local name value color
-    color="$1"
-    name="$2"
-    value="$3"
+    local color="$1" name="$2" value="$3"
+    local -a name_lines=() value_lines=()
 
-    local -a name_lines value_lines
+    _split "$NAME_LEN" "$name" name_lines
+    _split "$VALUE_LEN" "$value" value_lines
 
-    IFS=$'\n' read -d '' -ra name_lines <<< "$(_split $NAME_LEN "$name")"
-    IFS=$'\n' read -d '' -ra value_lines <<< "$(_split $VALUE_LEN "$value")"
-
-    local sep=" "
-    for ((i=0; 1; i++)); do
-        [ -z "${name_lines[$i]}" ] && [ -z "${value_lines[$i]}" ] && break
-        [ $i -gt 0 ] && sep=" "
-	printf "  %-${NAME_LEN}s│ %s\n" "${name_lines[$i]^^}$sep" "${value_lines[$i]}"
+    local -i i
+    local n v
+    for (( i = 0; i < ${#name_lines[@]} || i < ${#value_lines[@]}; i++ )); do
+        n="${name_lines[i]:-}"
+        v="${value_lines[i]:-}"
+        printf '  \033[%sm%-*s\033[0m │ %s\n' "$color" "$NAME_LEN" "${n^^}" "$v"
     done
 }
 
 echo_title() {
-    printf "\e[31m* \e[0m\e[1m$*\e[0m \n"
+    printf '\033[31m* \033[0m\033[1m%s\033[0m\n' "$*"
 }
 
-
 get_hardware_memory() {
+    local a b
+    local -i mem_used=0 mem_total=0 val=0
     while IFS=":" read -r a b; do
-        case $a in
-            "MemTotal") ((mem_used+=${b/kB})); mem_total="${b/kB}" ;;
-            "Shmem") ((mem_used+=${b/kB}))  ;;
-            "MemFree" | "Buffers" | "Cached" | "SReclaimable")
-                mem_used="$((mem_used-=${b/kB}))"
+        case "$a" in
+            MemTotal)
+                val=${b%kB}
+                (( mem_used += val, mem_total = val ))
+                ;;
+            Shmem)
+                val=${b%kB}
+                (( mem_used += val ))
+                ;;
+            MemFree | Buffers | Cached | SReclaimable)
+                val=${b%kB}
+                (( mem_used -= val ))
                 ;;
         esac
     done < /proc/meminfo
 
-    mem_used="$((mem_used / 1024))"
-    mem_total="$((mem_total / 1024))"
-
-    echo "$mem_used/$mem_total MB"
-}
-
-get_hardware_disk() {
-    local disks=$(df -h | awk '/^\/dev\/nvme/ {print $1, $5}')
-
-    NAMES[ha_disk]="$(echo "$disks" | grep -oE 'nvme[^ ]*' | tr '\n' '/' | sed 's@/$@@g')"
-    VALUES[ha_disk]="$(echo "$disks" | grep -oE '[0-9]*%' | tr '\n' '/' | sed 's@/$@@g')"
+    printf '%d/%d MB\n' "$(( mem_used / 1024 ))" "$(( mem_total / 1024 ))"
 }
 
 get_hardware_cpu() {
-    cat /proc/cpuinfo | grep 'model name' | sort -u | cut -d ':' -f2 | sed -r 's/^[[:space:]]+|[[:space:]]+$//g'
+    local line val=""
+    if [[ -r /proc/cpuinfo ]]; then
+        while IFS= read -r line; do
+            if [[ $line == "model name"* ]]; then
+                val="${line#*:}"
+                val="${val#"${val%%[![:space:]]*}"}"
+                val="${val%"${val##*[![:space:]]}"}"
+                break
+            fi
+        done < /proc/cpuinfo
+    fi
+    printf '%s\n' "${val:-Unknown}"
+}
+
+get_hardware_gpu() {
+    command -v lspci >/dev/null || return 0
+    lspci | grep -E ' (VGA|3D controller)' | cut -d: -f3- | sed 's/^[[:space:]]*//'
 }
 
 get_os_name() {
-    eval local $(sed -n '2p' /etc/os-release)
-    echo "$PRETTY_NAME"
+    local line val=""
+    if [[ -r /etc/os-release ]]; then
+        while IFS= read -r line; do
+            if [[ $line == PRETTY_NAME=* ]]; then
+                val="${line#PRETTY_NAME=}"
+                val="${val#\"}"
+                val="${val%\"}"
+                val="${val#\'}"
+                val="${val%\'}"
+                break
+            fi
+        done < /etc/os-release
+    fi
+    printf '%s\n' "${val:-Unknown}"
 }
 
 get_os_upgrade_time() {
-    sed -n -e '/upgrade$/x;${x;s/.\([0-9-]*\).*/\1/p}' /var/log/pacman.log | tr 'T' ' '
+    [[ -r /var/log/pacman.log ]] || return 0
+    (
+        set +o pipefail
+        tac /var/log/pacman.log | awk '
+            /upgrade$/ {
+                sub(/^\[/, "")
+                sub(/([+-][0-9]{4})?\].*$/, "")
+                gsub(/T/, " ")
+                print
+                exit
+            }'
+    )
 }
 
 get_os_uptime() {
+    local s boot uptime d="" h="" m=""
     if [[ -r /proc/uptime ]]; then
         s=$(< /proc/uptime)
-        s=${s/.*}
+        s=${s%%.*}
     else
-        boot=$(date -d"$(uptime -s)" +%s)
-        now=$(date +%s)
-        s=$((now - boot))
+        boot=$(date -d "$(uptime -s)" +%s)
+        s=$(( EPOCHSECONDS - boot ))
     fi
 
-    d="$((s / 60 / 60 / 24)) days"
-    h="$((s / 60 / 60 % 24)) hours"
-    m="$((s / 60 % 60)) minutes"
+    local -i days=$(( s / 86400 )) hours=$(( s / 3600 % 24 )) mins=$(( s / 60 % 60 ))
+    (( days == 1 )) && d="1 day"
+    (( days > 1 ))  && d="$days days"
+    (( hours == 1 )) && h="1 hour"
+    (( hours > 1 ))  && h="$hours hours"
+    (( mins == 1 )) && m="1 minute"
+    (( mins > 1 ))  && m="$mins minutes"
 
-    # Remove plural if < 2.
-    ((${d/ *} == 1)) && d=${d/s}
-    ((${h/ *} == 1)) && h=${h/s}
-    ((${m/ *} == 1)) && m=${m/s}
+    uptime="${d:+$d, }${h:+$h, }${m}"
+    uptime="${uptime%, }"
+    uptime="${uptime:-$s seconds}"
 
-    # Hide empty fields.
-    ((${d/ *} == 0)) && unset d
-    ((${h/ *} == 0)) && unset h
-    ((${m/ *} == 0)) && unset m
-
-    uptime=${d:+$d, }${h:+$h, }$m
-    uptime=${uptime%', '}
-    uptime=${uptime:-$s seconds}
-
-    echo $uptime
-}
-
-get_os_kernel() {
-    uname -srm
+    printf '%s\n' "$uptime"
 }
 
 get_pacman_package_num() {
-    echo "$(pacman -Q | wc -l), $(pacman -Qm | wc -l)(foreign)"
+    command -v pacman >/dev/null || return 0
+    local total foreign
+    total=$(pacman -Qq | wc -l)
+    foreign=$(pacman -Qmq | wc -l)
+    printf '%s, %s(foreign)\n' "$total" "$foreign"
 }
 
+get_cargo_package_num() {
+    command -v cargo >/dev/null || return 0
+    cargo install --list | grep -c '^[^ ]' || true
+}
+
+_first_line() {
+    command -v "$1" >/dev/null || return 0
+    local line=""
+    IFS= read -r line < <("$@" 2>/dev/null) || true
+    printf '%s\n' "$line"
+}
+
+TMPDIR_CFETCH="$(mktemp -d)"
+trap 'rm -rf -- "$TMPDIR_CFETCH"' EXIT
+
+_probe() {
+    local key="$1"
+    shift
+    "$@" > "$TMPDIR_CFETCH/$key" 2>/dev/null &
+}
+
+_read_probe() {
+    local f="$TMPDIR_CFETCH/$1"
+    [[ -r $f ]] && printf '%s' "$(< "$f")"
+}
+
+# Launch slow external probes in parallel
+_probe gpu      get_hardware_gpu
+_probe disk     bash -c 'df -h | grep "^/dev" || true'
+_probe kernel   uname -srm
+_probe version  uname -v
+_probe rolling  get_os_upgrade_time
+_probe niri     _first_line niri --version
+_probe pacman   get_pacman_package_num
+_probe cargo    get_cargo_package_num
+_probe firefox  _first_line firefox --version
+_probe foot     _first_line foot --version
+_probe emacs    bash -c 'command -v emacs >/dev/null && emacs --version | awk "NR==1 { first=\$0 } /build date/ { print; found=1; exit } END { if (!found && first != \"\") print first }" || true'
+_probe zsh      _first_line zsh --version
+_probe gcc      _first_line gcc --version
+_probe rustc    _first_line rustc --version
+_probe python   _first_line python --version
+_probe go       _first_line go version
+_probe node     _first_line node --version
+_probe java     _first_line java --version
+
+# Fast pure-Bash probes run while background jobs execute
+CPU_INFO="${ get_hardware_cpu; }"
+MEM_INFO="${ get_hardware_memory; }"
+OS_INFO="${ get_os_name; }"
+UPTIME_INFO="${ get_os_uptime; }"
+BASH_INFO="GNU bash, version ${BASH_VERSION}"
+
+wait
 
 echo_title "Hardware"
+echo_line "31" "CPU"    "$CPU_INFO"
+echo_line "31" "GPU"    "${ _read_probe gpu; }"
+echo_line "31" "Memory" "$MEM_INFO"
+echo_line "31" "Disk"   "${ _read_probe disk; }"
 
-echo_line "31" "CPU" "$(get_hardware_cpu)"
-echo_line "31" "GPU" "$(lspci | grep ' VGA '| cut -d: -f3)"
-echo_line "31" "Memory" "$(get_hardware_memory)"
-echo_line "31" "Disk" "$(df -h | grep ^/dev)"
-
-echo
+printf '\n'
 echo_title "System"
+echo_line "32" "OS"      "$OS_INFO"
+echo_line "32" "Kernel"  "${ _read_probe kernel; }"
+echo_line "32" "Version" "${ _read_probe version; }"
+echo_line "32" "Rolling" "${ _read_probe rolling; }"
+echo_line "32" "Uptime"  "$UPTIME_INFO"
 
-echo_line "32" "OS" "$(get_os_name)"
-echo_line "32" "Kernel" "$(get_os_kernel)"
-echo_line "32" "Version" "$(uname -v)"
-echo_line "32" "Rolling" "$(get_os_upgrade_time)"
-echo_line "32" "Uptime" "$(get_os_uptime)"
-
-echo
+printf '\n'
 echo_title "Tools"
+echo_line "32" "Niri"        "${ _read_probe niri; }"
+echo_line "32" "Pacman Pkgs" "${ _read_probe pacman; }"
+echo_line "32" "Cargo Pkgs"  "${ _read_probe cargo; }"
+echo_line "34" "Firefox"     "${ _read_probe firefox; }"
+echo_line "34" "Terminal"    "${ _read_probe foot; }"
+echo_line "34" "GNU/Emacs"   "${ _read_probe emacs; }"
+echo_line "34" "Zsh"         "${ _read_probe zsh; }"
 
-echo_line "32" "Niri" "$(niri --version)"
-echo_line "32" "Pacman Pkgs" "$(get_pacman_package_num)"
-echo_line "32" "Cargo Pkgs" "$(cargo install --list | grep "^[^ ]"  | wc -l)"
-echo_line "34" Firefox "$(firefox --version)"
-echo_line "34" Terminal "$(foot --version)"
-echo_line "34" "GNU/Emacs" "$(emacs --version | grep "build date")"
-echo_line "34" Zsh "$(zsh --version)"
-
-echo
+printf '\n'
 echo_title "Languages"
+echo_line "34" "GNU/Bash" "$BASH_INFO"
+echo_line "34" "GNU/GCC"  "${ _read_probe gcc; }"
+echo_line "34" "Rust"     "${ _read_probe rustc; }"
+echo_line "34" "Python"   "${ _read_probe python; }"
+echo_line "34" "Go"       "${ _read_probe go; }"
+echo_line "34" "NodeJS"   "${ _read_probe node; }"
+echo_line "34" "Java"     "${ _read_probe java; }"
 
-echo_line "34" GNU/Bash "$(bash --version | head -1)"
-echo_line "34" GNU/GCC "$(gcc --version | head -1)"
-echo_line "34" Rust "$(rustc --version | head -1)"
-echo_line "34" Python "$(python --version | head -1)"
-echo_line "34" Go "$(go version)"
-echo_line "34" NodeJS "$(node --version)"
-echo_line "34" Java "$(java --version | head -1)"
-
-echo
+printf '\n'

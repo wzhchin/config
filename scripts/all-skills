@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 DIRS=(
-  "$HOME/.claude/skills"
-  "$HOME/.codex/skills"
-  "$HOME/.grok/skills"
-  "$HOME/.config/opencode/skills"
+    "$HOME/.claude/skills"
+    "$HOME/.codex/skills"
+    "$HOME/.grok/skills"
+    "$HOME/.config/opencode/skills"
 )
 
 for d in "${DIRS[@]}"; do
-  echo "==> $d"
-  ls -lh "$d" | sed 's/^/  /g'
+    printf '==> %s\n' "$d"
+    if [[ -d $d ]]; then
+        ls -lh -- "$d" | sed 's/^/  /'
+    else
+        printf '  (not found)\n'
+    fi
 done

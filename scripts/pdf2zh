@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-
-OPENAI_BASE_URL=http://localhost:8317/v1 \
-  OPENAI_API_KEY=sk-cpa \
-  OPENAI_MODEL=glm-5.1 \
-  uvx pdf2zh -s openai "$@"
+exec env \
+    OPENAI_BASE_URL="${OPENAI_BASE_URL:-http://localhost:8317/v1}" \
+    OPENAI_API_KEY="${OPENAI_API_KEY:-sk-cpa}" \
+    OPENAI_MODEL="${OPENAI_MODEL:-glm-5.1}" \
+    uvx pdf2zh -s openai "$@"

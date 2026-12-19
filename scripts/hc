@@ -1,20 +1,29 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 HISTFILE="${XDG_CACHE_HOME:-$HOME/.cache}/hc/history"
-mkdir -p "$(dirname "$HISTFILE")"
+HISTDIR=${HISTFILE%/*}
+mkdir -p -- "$HISTDIR"
 
-entries=$(awk '!seen[$0]++' "$HISTFILE" 2>/dev/null | tac)
+rc=0
+output=$(
+    if [[ -r $HISTFILE ]]; then
+        tac -- "$HISTFILE" | awk '!seen[$0]++'
+    fi | fzf --reverse --height 40% --print-query -q "$*"
+) || rc=$?
 
-mapfile -t lines < <(echo "$entries" | fzf --reverse --height 40% --print-query -q "$*")
+(( rc == 130 )) && exit 0
+[[ -n $output ]] || exit 0
 
-((${#lines[@]} == 0)) && exit 0
+mapfile -t lines <<< "$output"
+cmd=${lines[-1]}
+[[ -n $cmd ]] || exit 0
 
-cmd="${lines[-1]}"
+tmp=$(mktemp -- "${HISTDIR}/history.XXXXXX")
+if [[ -r $HISTFILE ]]; then
+    grep -vxF -e "$cmd" -- "$HISTFILE" > "$tmp" || true
+fi
+printf '%s\n' "$cmd" >> "$tmp"
+mv -f -- "$tmp" "$HISTFILE"
 
-[[ -z "$cmd" ]] && exit 0
-
-grep -vxF "$cmd" "$HISTFILE" 2>/dev/null > "${HISTFILE}.tmp"
-echo "$cmd" >> "${HISTFILE}.tmp"
-mv "${HISTFILE}.tmp" "$HISTFILE"
-
-zsh -c "$cmd"
+exec zsh -c "$cmd"

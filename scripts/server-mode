@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
 podman pod start pod_postgres
 podman pod start pod_mariadb
-chnots --config ~/.config/chnots/config.toml &>/dev/null &!
-lettura --config ~/Projects/lettura/data/config.example.toml &>/dev/null &!
-code-server &> /tmp/code-server.log &!
+setsid -f chnots --config "$HOME/.config/chnots/config.toml" >/dev/null 2>&1
+setsid -f lettura --config "$HOME/Projects/lettura/data/config.example.toml" >/dev/null 2>&1
+setsid -f code-server >/tmp/code-server.log 2>&1

@@ -1,35 +1,35 @@
 #!/usr/bin/env bash
-set -eo pipefail
+set -euo pipefail
 
-if [[ $# -eq 0 ]]; then
-    shpool list
-    exit 0
+if (( $# == 0 )); then
+    exec shpool list
 fi
 
-cmd="$1"
+cmd=$1
 shift
 
-case "$cmd" in
+case $cmd in
     a)
-        if [[ -n "$SHPOOL_SESSION_NAME" ]]; then
-          echo "shpool: $SHPOOL_SESSION_NAME"
-          exit 1
+        if [[ -n ${SHPOOL_SESSION_NAME:-} ]]; then
+            printf 'shpool: %s\n' "$SHPOOL_SESSION_NAME" >&2
+            exit 1
         fi
-        if [[ $# -ge 1 ]]; then
-            session="$1"
+        if (( $# >= 1 )); then
+            session=$1
         else
-            session="$(printf '%04d' "$RANDOM" | tail -c 4)"
+            printf -v session '%04d' $(( RANDOM % 10000 ))
         fi
-        shpool attach "$session" -d "$PWD"
+        exec shpool attach "$session" -d "$PWD"
         ;;
     af)
-      OPTION="$(shpool list | sed '1d' | fzf | awk '{print $1}')"
-      if [[ -n "$OPTION" ]]; then
-        shpool attach "$OPTION"
-      fi
-      ;;
-    d) shpool detach "$@" ;;
-    k) shpool kill "$@" ;;
-    l) shpool list "$@" ;;
-    *) shpool "$cmd" "$@" ;;
+        option=$(shpool list | fzf --header-lines=1) || exit 0
+        option=${option%%[$' \t']*}
+        if [[ -n $option ]]; then
+            exec shpool attach "$option"
+        fi
+        ;;
+    d) exec shpool detach "$@" ;;
+    k) exec shpool kill "$@" ;;
+    l) exec shpool list "$@" ;;
+    *) exec shpool "$cmd" "$@" ;;
 esac

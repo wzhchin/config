@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-chromium --new-window "http://127.0.0.1:8080/?folder=$(realpath "$1")"
+folder=$(realpath -- "${1:-.}")
+exec chromium --new-window "http://127.0.0.1:8080/?folder=${folder}"

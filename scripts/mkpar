@@ -1,3 +1,14 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-mkdir "${1%/*}"
+if (( $# == 0 )); then
+    printf 'usage: %s <path>...\n' "${0##*/}" >&2
+    exit 1
+fi
+
+for p in "$@"; do
+    if [[ $p == */* ]]; then
+        dir=${p%/*}
+        mkdir -p -- "${dir:-/}"
+    fi
+done

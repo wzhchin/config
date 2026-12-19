@@ -1,33 +1,41 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-set -e
+if [[ -n ${JAVA_HOME:-} ]]; then
+    export PATH="${JAVA_HOME}/bin:${PATH}"
+fi
 
-export PATH=$JAVA_HOME/bin:$PATH
+if ! command -v jar >/dev/null 2>&1 || ! command -v jad >/dev/null 2>&1; then
+    printf 'error: jar and jad are required in PATH\n' >&2
+    exit 127
+fi
 
-JAR="$1"
+JAR=${1:-}
+if [[ ! -f $JAR ]]; then
+    printf 'usage: %s <file.jar>\n' "${0##*/}" >&2
+    exit 127
+fi
 
-which jar && which jad && [ x = "x$jar" ] || exit 127
-
-JAR_FILE="$(realpath "$JAR")"
-
+JAR_FILE=$(realpath -- "$JAR")
 TARGET="${JAR_FILE}_FILES"
 TARGET_CLASS="${TARGET}/classes"
 TARGET_SOURCE="${TARGET}/sources"
 
+mkdir -- "$TARGET"
+cd -- "$TARGET"
 
-mkdir "$TARGET" && cd "$TARGET"
+printf '> begin to uncompress %s\n' "$JAR"
+mkdir -- "$TARGET_CLASS"
+cd -- "$TARGET_CLASS"
+printf '>>> CLASS dir: %s\n' "$TARGET_CLASS"
 
-echo "> begin to uncompress $JAR"
-mkdir "$TARGET_CLASS" && cd "$TARGET_CLASS"
-echo ">>> CLASS dir: ${TARGET_CLASS}"
+jar xf "$JAR_FILE"
 
-jar xf "$JAR_FILE" 
+printf '> begin to decompile %s\n' "$JAR"
+cp -r -- "$TARGET_CLASS" "$TARGET_SOURCE"
+cd -- "$TARGET_SOURCE"
+printf '>>> SOURCE dir: %s\n' "$PWD"
+find . -name '*.class' -exec jad -r -ff -s java {} +
+find . -name '*.class' -delete
 
-echo "> begin to decompile $JAR"
-cp -r "$TARGET_CLASS" "$TARGET_SOURCE" && cd "$TARGET_SOURCE"
-echo ">>> SOURCE dir: ${PWD}"
-find -name '*class' -exec jad -r -ff -s java {} \;
-find -name '*.class' -exec rm {} \;
-
-echo "> finished ${JAR}"
-
+printf '> finished %s\n' "$JAR"

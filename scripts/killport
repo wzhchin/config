@@ -1,5 +1,26 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-for i in "$@"; do
-kill $(netstat -anp |& grep ":$i " | awk '{print $NF}' | awk -F/ '{print $1}' | grep -E '^[0-9]*$' | sort -u)
+if (( $# == 0 )); then
+    printf 'usage: %s <port>...\n' "${0##*/}" >&2
+    exit 1
+fi
+
+for port in "$@"; do
+    if [[ ! $port =~ ^[0-9]+$ ]]; then
+        printf 'killport: invalid port: %s\n' "$port" >&2
+        continue
+    fi
+    mapfile -t pids < <(
+        ss -H -ltnp "sport = :$port" 2>/dev/null | awk '{
+            while (match($0, /pid=[0-9]+/)) {
+                pid = substr($0, RSTART + 4, RLENGTH - 4)
+                if (!seen[pid]++) print pid
+                $0 = substr($0, RSTART + RLENGTH)
+            }
+        }'
+    )
+    if (( ${#pids[@]} > 0 )); then
+        kill "${pids[@]}"
+    fi
 done

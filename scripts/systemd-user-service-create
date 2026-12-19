@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-set -eu
+SRV_NAME=${1:?require a name}
+if [[ ! $SRV_NAME =~ ^[a-z][0-9a-z-]*$ ]]; then
+    printf 'error: invalid service name: %s\n' "$SRV_NAME" >&2
+    exit 1
+fi
 
-SRV_NAME="${1:?require a name}"
-TEMP_FILE="$(mktemp)"
+TEMP_FILE=$(mktemp)
+trap 'rm -f -- "$TEMP_FILE"' EXIT
 
-echo "$SRV_NAME" | grep -q '^[a-z][0-9a-z-]*$' ||  exit 1
-
-cat <<EOF > "$TEMP_FILE"
+cat <<'EOF' > "$TEMP_FILE"
 [Unit]
 Description=REPLACE: short description
 Documentation=man:systemd.service(5)
@@ -31,10 +34,10 @@ RestartSec=5
 WantedBy=default.target
 EOF
 
-$EDITOR "$TEMP_FILE"
+"${EDITOR:-vi}" "$TEMP_FILE"
 
-cp $TEMP_FILE ~/.config/systemd/user/$SRV_NAME.service
-echo "Start by
-systemctl --user daemon-reload
-systemctl --user enable --now $SRV_NAME.service
-"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p -- "$UNIT_DIR"
+cp -- "$TEMP_FILE" "${UNIT_DIR}/${SRV_NAME}.service"
+
+printf 'Start by\nsystemctl --user daemon-reload\nsystemctl --user enable --now %s.service\n\n' "$SRV_NAME"

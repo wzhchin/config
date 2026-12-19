@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-TAR="/store/files/fleet/"$(date +%y%m-%d-%H%M%S)
-mkdir -p "$TAR"
-cp -r -t "$TAR" "$@"
-rm -ir "$@" 
+if (( $# == 0 )); then
+    printf 'usage: %s <path>...\n' "${0##*/}" >&2
+    exit 1
+fi
 
+printf -v ts '%(%y%m-%d-%H%M%S)T' -1
+TAR="/store/files/fleet/${ts}"
+mkdir -p -- "$TAR"
+cp -r -t "$TAR" -- "$@"
+rm -ir -- "$@"

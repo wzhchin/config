@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
+set -euo pipefail
+
+file=${1:?usage: idot <file.dot>}
+dir=.
+base=$file
+if [[ $file == */* ]]; then
+    dir=${file%/*}
+    dir=${dir:-/}
+    base=${file##*/}
+fi
 
 preview() {
     clear
-    cat "$1" | dot -T png | chafa
+    dot -T png -- "$file" | chafa || true
 }
 
-preview "$1"
-while inotifywait "$1" &>/dev/null; do
-    preview "$1"
-done
+preview
+while IFS= read -r changed; do
+    if [[ $changed == "$base" ]]; then
+        preview
+    fi
+done < <(inotifywait -m -q -e close_write,moved_to --format '%f' -- "$dir")

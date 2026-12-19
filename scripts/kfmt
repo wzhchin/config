@@ -2,9 +2,8 @@
 
 set -euo pipefail
 
-msg() { printf "\033[32m==> %s %s ~ \033[0m%s\n" "$(date +%H:%M:%S)" "$*"; }
-warn() { printf "\033[33m==> %s %s ~ %s\033[0m\n" "$(date +%H:%M:%S)" "$*"; }
-error() { printf "\033[31m==> %s %s ~ %s\033[0m\n" "$(date +%H:%M:%S)" "$*"; }
+warn() { printf '\033[33m==> %(%H:%M:%S)T ~ %s\033[0m\n' -1 "$*" >&2; }
+error() { printf '\033[31m==> %(%H:%M:%S)T ~ %s\033[0m\n' -1 "$*" >&2; }
 die() {
     error "$@"
     exit 1
@@ -17,73 +16,102 @@ FILE_TYPE=""
 _kfmt_path_ext() {
     local fp="$1" ext="${2:-}"
 
-    case "$ext" in
+    case "${ext,,}" in
     sh)
-        $WRITE_FLAG && { shfmt -w -i 4 "$fp"; } || { shfmt -i 4 "$fp"; }
+        if $WRITE_FLAG; then
+            shfmt -w -i 4 "$fp"
+        else
+            shfmt -i 4 "$fp"
+        fi
         ;;
     py)
         # pacman: ruff  /  uv tool install ruff
-        $WRITE_FLAG \
-          && { ruff format --no-cache "$fp"; } \
-          || { ruff format --no-cache --stdin-filename="$fp" - <"$fp"; }
+        if $WRITE_FLAG; then
+            ruff format --no-cache "$fp"
+        else
+            ruff format --no-cache --stdin-filename="$fp" - <"$fp"
+        fi
         ;;
     json)
-        $WRITE_FLAG && { yq -P -o json -i "$fp"; } || { yq -P -o json "$fp"; }
+        if $WRITE_FLAG; then
+            yq -P -o json -i "$fp"
+        else
+            yq -P -o json "$fp"
+        fi
         ;;
     toml)
         # pacman: taplo-cli
-        $WRITE_FLAG \
-          && { taplo format "$fp"; } \
-          || { taplo format - <"$fp"; }
+        if $WRITE_FLAG; then
+            taplo format "$fp"
+        else
+            taplo format - <"$fp"
+        fi
         ;;
     xml)
-        $WRITE_FLAG && { yq -P -o xml -i "$fp"; } || { yq -P -o xml "$fp"; }
+        if $WRITE_FLAG; then
+            yq -P -o xml -i "$fp"
+        else
+            yq -P -o xml "$fp"
+        fi
         ;;
     lua)
         # cargo install stylua
-        $WRITE_FLAG \
-          && { stylua --indent-type Spaces --indent-width 2 "$fp"; } \
-          || { cat "$fp" | stylua --indent-type Spaces --indent-width 2 --stdin-filepath - -; }
+        if $WRITE_FLAG; then
+            stylua --indent-type Spaces --indent-width 2 "$fp"
+        else
+            stylua --indent-type Spaces --indent-width 2 --stdin-filepath - - <"$fp"
+        fi
         ;;
     js | mjs | cjs | jsx | ts | mts | cts | tsx | css)
         # pacman: biome
-        $WRITE_FLAG \
-          && { biome format --write "$fp"; } \
-          || { biome format --stdin-file-path="$fp" <"$fp"; }
+        if $WRITE_FLAG; then
+            biome format --write "$fp"
+        else
+            biome format --stdin-file-path="$fp" <"$fp"
+        fi
         ;;
     rs)
         # pacman: rust / rustup component add rustfmt
-        $WRITE_FLAG \
-          && { rustfmt "$fp"; } \
-          || { rustfmt --emit stdout "$fp"; }
+        if $WRITE_FLAG; then
+            rustfmt "$fp"
+        else
+            rustfmt --emit stdout "$fp"
+        fi
         ;;
     go)
         # pacman: go
-        $WRITE_FLAG \
-          && { gofmt -w "$fp"; } \
-          || { gofmt "$fp"; }
+        if $WRITE_FLAG; then
+            gofmt -w "$fp"
+        else
+            gofmt "$fp"
+        fi
         ;;
     yaml | yml)
         # pacman: yamlfmt
-        $WRITE_FLAG \
-          && { yamlfmt "$fp"; } \
-          || { yamlfmt - <"$fp"; }
+        if $WRITE_FLAG; then
+            yamlfmt "$fp"
+        else
+            yamlfmt - <"$fp"
+        fi
         ;;
     sql)
         # pacman: pgformatter
-        $WRITE_FLAG \
-          && { pg_format -i "$fp"; } \
-          || { pg_format "$fp"; }
+        if $WRITE_FLAG; then
+            pg_format -i "$fp"
+        else
+            pg_format "$fp"
+        fi
         ;;
     *)
         warn "unsupported file type: $ext"
+        return 1
         ;;
     esac
 }
 
 _kfmt_stdin_ext() {
     # Format stdin -> stdout. No write-back; -w/-i is ignored.
-    local ext="$1"
+    local ext="${1,,}"
 
     case "$ext" in
     sh)
@@ -127,36 +155,37 @@ _kfmt_stdin_ext() {
 }
 
 _format_file() {
-    local mime
     local fp="$1"
-    local ext
+    local base="${fp##*/}"
+    local ext mime
 
-    if [[ "$fp" == *.* ]]; then
-        ext="${fp##*.}"
+    if [[ $base == ?*.* ]]; then
+        ext="${base##*.}"
         _kfmt_path_ext "$fp" "$ext"
     else
-        mime="$(file --mime "$fp")"
+        mime="$(file -b --mime-type -- "$fp")"
         case "$mime" in
-        *text/x-shellscript*)
+        text/x-shellscript)
             _kfmt_path_ext "$fp" "sh"
             ;;
-        *text/x-script.python*)
+        text/x-script.python)
             _kfmt_path_ext "$fp" "py"
             ;;
-        *text/x-rust* | *text/rust*)
+        text/x-rust | text/rust)
             _kfmt_path_ext "$fp" "rs"
             ;;
-        *text/x-go* | *text/x-gofile*)
+        text/x-go | text/x-gofile)
             _kfmt_path_ext "$fp" "go"
             ;;
-        *text/yaml* | *text/x-yaml* | *application/yaml*)
+        text/yaml | text/x-yaml | application/yaml)
             _kfmt_path_ext "$fp" "yaml"
             ;;
-        *text/x-sql* | *application/sql*)
+        text/x-sql | application/sql)
             _kfmt_path_ext "$fp" "sql"
             ;;
         *)
-            warn "cannot detect file type: $fp"
+            warn "cannot detect file type ($mime): $fp"
+            return 1
             ;;
         esac
     fi
@@ -164,7 +193,7 @@ _format_file() {
 
 _show_help() {
     cat <<'EOF'
-Usage: kfmt [-i|-w] [-t TYPE] FILE...
+Usage: kfmt [-i|-w] [-t TYPE] [--] FILE...
        kfmt -t TYPE        # read stdin when piped, write stdout
 
 Options:
@@ -182,6 +211,7 @@ while [[ $# -gt 0 ]]; do
     -i | -w) WRITE_FLAG=true ;;
     -t)
         [[ -n $FILE_TYPE ]] && die "'-t' can only be used once."
+        [[ $# -ge 2 ]] || die "'-t' requires a file type argument."
         shift
         FILE_TYPE="$1"
         ;;
@@ -189,7 +219,15 @@ while [[ $# -gt 0 ]]; do
         _show_help
         exit 0
         ;;
-    *) DSTS=("${DSTS[@]}" "$1") ;;
+    --)
+        shift
+        DSTS+=("$@")
+        break
+        ;;
+    -*)
+        die "unknown option: $1"
+        ;;
+    *) DSTS+=("$1") ;;
     esac
     shift
 done

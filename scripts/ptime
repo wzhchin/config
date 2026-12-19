@@ -1,1 +1,2 @@
-awk '{ print strftime("%m/%d/%Y %H:%M:%S >", systime()), $0 }'
+#!/usr/bin/awk -f
+{ print strftime("%m/%d/%Y %H:%M:%S >", systime()), $0 }

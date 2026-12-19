@@ -1,7 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cat <<'EOF' >> .gitignore
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    printf 'dot-gitignore: not inside a git work tree\n' >&2
+    exit 1
+fi
+
+SENTINEL='# >>> dot-gitignore >>>'
+
+if [[ -f .gitignore ]] && grep -qF -- "$SENTINEL" .gitignore; then
+    printf 'dot-gitignore: .gitignore already contains dot-gitignore rules, skipping.\n' >&2
+else
+    cat <<'EOF' >> .gitignore
+
+# >>> dot-gitignore >>>
 
 # Dependencies
 node_modules/
@@ -58,6 +70,8 @@ NUL
 ## claude
 settings.local.json
 
+# <<< dot-gitignore <<<
 EOF
+fi
 
-git status
+exec git status

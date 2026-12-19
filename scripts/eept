@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-set -eu
+name=${1:?usage: eept <command-or-file>}
+target=$(type -P -- "$name" 2>/dev/null) || target=""
+[[ -z $target && -e $name ]] && target=$name
 
-target="$(which "$1" 2>/dev/null)" || true
-[[ -z "$target" && -e "$1" ]] && target="$1"
-
-if [[ -n "$target" ]] && file "$target" | grep -qi text; then
-    ee "$target"
+if [[ -n $target ]] && file -L -- "$target" | grep -qi text; then
+    exec ee "$target"
 fi

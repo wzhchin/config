@@ -1,32 +1,33 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
+if (( $# == 0 )); then
+    printf 'usage: %s <file-or-dir>...\n' "${0##*/}" >&2
+    exit 1
+fi
+
 FAILED=0
+ERR_TMP=$(mktemp)
+trap 'rm -f -- "$ERR_TMP"' EXIT
 
 _check() {
-    local file=$1
-    local err
-    local rc=0
-    local line
+    local file=$1 rc=0 line
 
-    err=$(mktemp)
-    ffmpeg -hide_banner -nostats -v error -i "$file" -map 0 -f null - \
-        >/dev/null 2>"$err" || rc=$?
+    : > "$ERR_TMP"
+    ffmpeg -nostdin -hide_banner -nostats -v error -i "$file" -map 0 -f null - \
+        >/dev/null 2>"$ERR_TMP" || rc=$?
 
-    if [[ $rc -ne 0 || -s $err ]]; then
+    if (( rc != 0 )) || [[ -s $ERR_TMP ]]; then
         FAILED=1
         printf '%s\n' "$file"
-        if [[ -s $err ]]; then
+        if [[ -s $ERR_TMP ]]; then
             while IFS= read -r line; do
                 printf '  %s\n' "$line"
-            done <"$err"
+            done < "$ERR_TMP"
         else
             printf '  exit %s\n' "$rc"
         fi
     fi
-
-    rm -f "$err"
 }
 
 for target in "$@"; do

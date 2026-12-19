@@ -1,31 +1,26 @@
 #!/usr/bin/env bash
-
-RESOLUTIONS=($(wlr-randr | grep -e DP-1 -e current | awk '{printf("%s ", $1)}'))
+set -euo pipefail
 
 current() {
-    wlr-randr | grep -e DP -e current -e Position -e Scale | sed '/current/s/^[ ]*/  Mode: /g'
+    wlr-randr | grep -e DP -e current -e Position -e Scale | sed '/current/s/^[ ]*/  Mode: /'
 }
 
 current
 
-if wlr-randr | grep DP-1 | grep Q2790; then
-	wlr-randr --output DP-1 --mode 2560x1440 --scale 1.0
+if wlr-randr | grep 'DP-1' | grep -q 'Q2790'; then
+    wlr-randr --output DP-1 --mode 2560x1440 --scale 1.0
 fi
 
-if [ "${RESOLUTIONS[0]}" = "DP-1" ]; then
+dp1_mode=$(wlr-randr | awk '
+    /^[^[:space:]]/ { in_dp1 = ($1 == "DP-1") }
+    in_dp1 && /current/ && !found { print $1; found = 1 }
+')
+
+if [[ -n $dp1_mode ]]; then
+    xstart=${dp1_mode%%x*}
     wlr-randr --output DP-1 --pos 0,0
-    xstart=$(echo "${RESOLUTIONS[1]}" | awk -Fx '{print $1}')
-    wlr-randr --output eDP-1 --pos $xstart,0 --scale 1.333
-else
-    wlr-randr --output DP-1 --pos 0,0
-    xstart=$(echo "${RESOLUTIONS[2]}" | awk -Fx '{print $1}')
-    wlr-randr --output eDP-1 --pos $xstart,0 --scale 1.333
+    wlr-randr --output eDP-1 --pos "${xstart},0" --scale 1.333
 fi
 
-X=0
-Y=0
-
-
-echo "============================="
+printf '=============================\n'
 current
-

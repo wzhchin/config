@@ -1,5 +1,1 @@
-#!/usr/bin/env bash
-
-for i in "$@"; do
-  mv "$i" "${i}.bak"
-  done
+cpbak

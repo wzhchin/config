@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-unix2dos -i "$@" | awk '{exit($1 == 0)}' && exit 0 || exit 1
+unix2dos -i -- "$@" | awk '($1 + 0) > 0 { found = 1 } END { exit !found }'

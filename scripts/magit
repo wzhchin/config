@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-emacs -nw --eval "(magit-status)"
+exec emacs -nw --eval "(magit-status)" "$@"

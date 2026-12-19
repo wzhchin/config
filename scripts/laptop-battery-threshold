@@ -1,12 +1,24 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-if lsmod | grep -q huawei_wmi; then
-  if [ $# -ne 2 ]; then
-    echo "Huawei_wmi detected, usage: $0 <start_num> <end_num>"
+_valid_pct() {
+    [[ $1 =~ ^(100|[1-9]?[0-9])$ ]]
+}
+
+if [[ -d /sys/module/huawei_wmi ]]; then
+    if (( $# != 2 )); then
+        printf 'huawei_wmi detected, usage: %s <start_num> <end_num>\n' "$0" >&2
+        exit 1
+    fi
+    if ! _valid_pct "$1" || ! _valid_pct "$2" || (( 10#$1 > 10#$2 )); then
+        printf 'error: thresholds must be integers 0..100 with start <= end\n' >&2
+        exit 1
+    fi
+    printf '%s\n' "$1" | sudo tee /sys/class/power_supply/BATT/charge_control_start_threshold
+    printf '%s\n' "$2" | sudo tee /sys/class/power_supply/BATT/charge_control_end_threshold
+elif [[ -d /sys/module/ideapad_acpi ]]; then
+    printf '1\n' | sudo tee /sys/bus/platform/drivers/ideapad_acpi/VPC2004:00/conservation_mode
+else
+    printf 'error: no supported battery threshold module found (huawei_wmi, ideapad_acpi)\n' >&2
     exit 1
-  fi
-  echo $1 | sudo tee /sys/class/power_supply/BATT/charge_control_start_threshold
-  echo $2 | sudo tee /sys/class/power_supply/BATT/charge_control_start_threshold
-elif lsmod | grep -i ideapad; then
-  echo 1 | sudo tee "/sys/bus/platform/drivers/ideapad_acpi/VPC2004:00/conservation_mode"
 fi

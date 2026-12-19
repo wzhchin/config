@@ -1,3 +1,9 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-systemd-inhibit --what=handle-lid-switch --who="Lid Switch Inhibitor" --why="Keep system running as server with closed lid" --mode=block sleep infinity
+exec systemd-inhibit \
+    --what=handle-lid-switch \
+    --who="Lid Switch Inhibitor" \
+    --why="Keep system running as server with closed lid" \
+    --mode=block \
+    sleep infinity

@@ -1,3 +1,64 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-convert "$1" \( +clone -background black -shadow 57x15+0+13 \) +swap -background transparent -layers merge +repage "${1%.png}.$(date +%y%m%d%H%M%S).png"
+in_place=0
+[[ ${0##*/} == imageshadow ]] && in_place=1
+
+while (( $# )); do
+    case $1 in
+        -i|--in-place)
+            in_place=1
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -h|--help)
+            printf 'usage: %s [-i] <image>...\n' "${0##*/}" >&2
+            exit 0
+            ;;
+        -*)
+            printf 'unknown option: %s\n' "$1" >&2
+            exit 2
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+if (( $# == 0 )); then
+    printf 'usage: %s [-i] <image>...\n' "${0##*/}" >&2
+    exit 1
+fi
+
+printf -v ts '%(%y%m%d%H%M%S)T' -1
+
+_out_path() {
+    local src=$1
+    if (( in_place )); then
+        REPLY=$src
+        return
+    fi
+    local dir="" base=$src
+    if [[ $src == */* ]]; then
+        dir=${src%/*}/
+        base=${src##*/}
+    fi
+    if [[ $base == ?*.* ]]; then
+        REPLY="${dir}${base%.*}.${ts}.${base##*.}"
+    else
+        REPLY="${dir}${base}.${ts}.png"
+    fi
+}
+
+if (( $# == 1 )); then
+    _out_path "$1"
+    exec magick "$1" \( +clone -background black -shadow 57x15+0+13 \) +swap -background transparent -layers merge +repage "$REPLY"
+fi
+
+for img in "$@"; do
+    _out_path "$img"
+    magick "$img" \( +clone -background black -shadow 57x15+0+13 \) +swap -background transparent -layers merge +repage "$REPLY"
+done

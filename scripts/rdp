@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-wlfreerdp /u:chin /p:q /v:192.168.122.173 \
-                   /bpp:32 \
-                   /dynamic-resolution \
-                   +clipboard +fonts \
-                   /gdi:hw \
-                   /rfx /rfx-mode:video \
-                   +menu-anims +window-drag  \
-                   +auto-reconnect &!
+setsid -f wlfreerdp \
+    /u:"${RDP_USER:-chin}" \
+    /p:"${RDP_PASS:-q}" \
+    /v:"${RDP_HOST:-192.168.122.173}" \
+    /bpp:32 \
+    /dynamic-resolution \
+    +clipboard +fonts \
+    /gdi:hw \
+    /rfx /rfx-mode:video \
+    +menu-anims +window-drag \
+    +auto-reconnect \
+    "$@" >/dev/null 2>&1

@@ -2,52 +2,68 @@
 
 # Files Manager
 
-set -eu
+set -euo pipefail
+
+: "${CHIN_PRIVATE_DIR:?CHIN_PRIVATE_DIR must be set}"
+: "${CHIN_FILES_DIR:?CHIN_FILES_DIR must be set}"
 
 TREE_FILE="${CHIN_PRIVATE_DIR}/files-tree"
 
 create-files() {
-    local existed_file compare_file
-    # Find the existed files.
-    existed_file="$(mktemp -t files-tree-existed-XXXXXXXX)"
-    cat "$TREE_FILE" | sed -z 's/\n/ /g' | xargs ls -d 2>/dev/null | sort >"$existed_file"
-
-    cd "$CHIN_FILES_DIR"
-
-    comm "$TREE_FILE" "$existed_file" \
-        | awk -F'\t' '
-{
-    if (length($1) > 0) {
-        printf("\033[31m%s\033[0m\n", $1)
-    } else if (length($2) > 0) {
-        print $2
-    } else if (length($3) > 0) {
-        print $3
-    }
-}' \
-        | fzf --ansi --bind 'alt-enter:execute(echo {}; mkdir -p {})'
+    cd -- "$CHIN_FILES_DIR"
+    local p
+    while IFS= read -r p; do
+        [[ -z $p ]] && continue
+        if [[ -e $p ]]; then
+            printf '%s\n' "$p"
+        else
+            printf '\033[31m%s\033[0m\n' "$p"
+        fi
+    done < "$TREE_FILE" \
+        | fzf --ansi --bind 'alt-enter:execute(echo {}; mkdir -p -- {})'
 }
 
 show-foreign-files() {
-    local max_depth
-    max_depth=$(cat "$TREE_FILE" | sed 's|[^/]||g' | awk '{print length($0)}' | sort -nr | head -1)
-    find "$CHIN_FILES_DIR" -maxdepth "$max_depth" -mindepth 1 -type d \
-        | grep -v -f "$TREE_FILE" \
-        | sort \
-        | awk 'NR==1{prev=$0;next} index($0,prev)!=1{print prev; prev=$0} END{print prev}' \
-        | fzf --preview="{ls -lh {}}"
+    cd -- "$CHIN_FILES_DIR"
+    local max_depth=1 line cleaned slashes depth is_abs=false
+    while IFS= read -r line; do
+        [[ -z $line ]] && continue
+        [[ $line == /* ]] && is_abs=true
+        cleaned="${line#./}"
+        cleaned="${cleaned%/}"
+        slashes="${cleaned//[^\/]/}"
+        depth=$(( ${#slashes} + 1 ))
+        (( depth > max_depth )) && max_depth=$depth
+    done < "$TREE_FILE"
+
+    local -a find_cmd
+    if $is_abs; then
+        find_cmd=(find "$CHIN_FILES_DIR" -maxdepth "$max_depth" -mindepth 1 -type d)
+    else
+        find_cmd=(find . -maxdepth "$max_depth" -mindepth 1 -type d -printf '%P\n')
+    fi
+
+    "${find_cmd[@]}" \
+        | { grep -v -F -x -f "$TREE_FILE" || true; } \
+        | LC_ALL=C sort \
+        | awk 'NR==1 { prev=$0; next } index($0, prev "/") != 1 { print prev; prev=$0 } END { if (NR > 0) print prev }' \
+        | fzf --preview='ls -lh -- {}'
 }
 
 show-help() {
-    cat <<EOF
-c -- create files
-f -- foreign files
+    cat <<'EOF'
+Usage: fks <command>
+
+Commands:
+  c -- create files
+  f -- foreign files
+  h -- show help
 EOF
 }
 
-if [ $# -eq 0 ]; then
+if (( $# == 0 )); then
     show-help
-    exit
+    exit 0
 fi
 
 case "$1" in
@@ -57,9 +73,11 @@ case "$1" in
     f)
         show-foreign-files
         ;;
-    h)
+    h|-h|--help)
         show-help
         ;;
+    *)
+        show-help >&2
+        exit 1
+        ;;
 esac
-
-rm "$TREE_FILE" "$EXISTED_FILE"

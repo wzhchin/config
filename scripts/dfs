@@ -1,107 +1,131 @@
 #!/usr/bin/env bash
-
-set -eu
+set -euo pipefail
 
 WORK_MODE="UNKNOWN"
 MAP_MODE=""
 
-SCRIPT_FILE="$0"
+SCRIPT_FILE=$(realpath -- "${BASH_SOURCE[0]}")
 
-export XDG_CONFIG_HOME="${HOME}/.config"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 
-# https://stackoverflow.com/questions/3466166/how-to-check-if-running-in-cygwin-mac-or-linux
 KERNEL_NAME=""
-case "$(uname -s)" in
-    Linux*)     KERNEL_NAME=Linux ;;
-    Darwin*)    KERNEL_NAME=Mac ;;
-    CYGWIN*)    KERNEL_NAME=Cygwin ;;
-    MINGW*)     KERNEL_NAME=MinGw ;;
-    MSYS_NT*)   KERNEL_NAME=MSys ;;
-    *)          KERNEL_NAME="UNKNOWN:${unameOut}" ;;
+case "${OSTYPE:-}" in
+    linux*)        KERNEL_NAME=Linux ;;
+    darwin*)       KERNEL_NAME=Mac ;;
+    cygwin*)       KERNEL_NAME=Cygwin ;;
+    msys*)         KERNEL_NAME=MSys ;;
+    win32*|mingw*) KERNEL_NAME=MinGw ;;
+    *)             KERNEL_NAME="UNKNOWN:${OSTYPE:-unknown}" ;;
 esac
 
-is_linux() { [ "$KERNEL_NAME" = "Linux" ]; } # TDOC: check if linux
-is_msys() { [ "$KERNEL_NAME" = "MinGw" ] || [ "$KERNEL_NAME" = "MSys" ]; } # TDOC: check if msys2
+is_linux()   { [[ $KERNEL_NAME == Linux ]]; } # TDOC: check if linux
+is_msys()    { [[ $KERNEL_NAME == MinGw || $KERNEL_NAME == MSys ]]; } # TDOC: check if msys2
 is_windows() { is_msys; }
 
-msg()    { echo -e "\033[32m==\033[0m $* \033[32m==\033[0m"; } # TDOC: msg
-msg2()   { echo -e "\033[32m--\033[0m $* \033[32m--\033[0m"; } # TDOC: msg2
-warn()   { echo -e "\033[35m==\033[0m $* \033[35m==\033[0m"; } # TDOC: warn
-warn2()  { echo -e "\033[35m--\033[0m $* \033[35m--\033[0m"; } # TDOC: warn2
-error()  { echo -e "\033[31m==\033[0m $* \033[31m==\033[0m"; } # TDOC: error
-error2() { echo -e "\033[31m--\033[0m $* \033[31m--\033[0m"; } # TDOC: error2 
+msg()    { printf '\033[32m==\033[0m %s \033[32m==\033[0m\n' "$*"; } # TDOC: msg
+msg2()   { printf '\033[32m--\033[0m %s \033[32m--\033[0m\n' "$*"; } # TDOC: msg2
+warn()   { printf '\033[35m==\033[0m %s \033[35m==\033[0m\n' "$*" >&2; } # TDOC: warn
+warn2()  { printf '\033[35m--\033[0m %s \033[35m--\033[0m\n' "$*" >&2; } # TDOC: warn2
+error()  { printf '\033[31m==\033[0m %s \033[31m==\033[0m\n' "$*" >&2; } # TDOC: error
+error2() { printf '\033[31m--\033[0m %s \033[31m--\033[0m\n' "$*" >&2; } # TDOC: error2
 die()    { error "$*";  exit 1; } # TDOC: die
 die2()   { error2 "$*"; exit 1; }
-ask()    { msg "$*"; read -r ""; } # TDOC: ask for prompt, and return the value
-indent() { sed "s/^/ $(printf "%*s" $1)/g"; }
-bak-mv() { [ -e "$1" ] && mv "$1" "${1}.bak-$(date +%y%m%d-%H%M%S)" || true; } # TDOC backup something by mv it
+
+ask() { # TDOC: ask for prompt, and return the value
+    local ans=""
+    msg "$*" >&2
+    IFS= read -r ans || true
+    printf '%s\n' "$ans"
+}
+
+indent() {
+    local pad
+    printf -v pad '%*s' "$1" ''
+    sed "s/^/ ${pad}/"
+}
+
+bak-mv() { # TDOC: backup something by mv it
+    local target="${1%/}" ts
+    [[ -n $target ]] || target="$1"
+    if [[ -e $target || -L $target ]]; then
+        printf -v ts '%(%y%m%d-%H%M%S)T' -1
+        mv -- "$target" "${target}.bak-${ts}"
+    fi
+}
 
 git_managed() { # TDOC: check if current dir is in git managed
-    # https://stackoverflow.com/questions/2044574/determine-if-directory-is-under-git-control
     if git rev-parse --is-inside-work-tree &>/dev/null; then
-        echo true
+        printf 'true\n'
     else
-        echo false
+        printf 'false\n'
     fi
 }
 
 git_is_dirty() { # TDOC: check if current git repo is dirty
-    # https://unix.stackexchange.com/questions/155046/determine-if-git-working-directory-is-clean-from-a-script
-    if [ -z "$(git status --porcelain .)" ]; then
-        echo "false"
+    if ! git rev-parse --is-inside-work-tree &>/dev/null; then
+        printf 'false\n'
+        return 0
+    fi
+    if [[ -z $(git status --porcelain -- .) ]]; then
+        printf 'false\n'
     else
-        echo "true"
+        printf 'true\n'
     fi
 }
 
 donot_touch() {
-    echo "" > "$1/donot-touch-this-dir-is-owned-by-dfs"
+    printf '\n' > "$1/donot-touch-this-dir-is-owned-by-dfs"
 }
 
 kln() { # TDOC: ln -sT $1 $2
-    msg "ln -sT $1 $2"
-    if [ -e "$2" ]; then
-        if [ -L "$2" ] && [ "$(realpath "$(readlink "$2")")" = "$1" ]; then
-            msg2 "DST \`$2' is correct."
+    local src="$1" dst="$2"
+    msg "ln -sT $src $dst"
+    if [[ -e $dst ]]; then
+        if [[ -L $dst && "$(realpath -- "$dst" 2>/dev/null || true)" == "$(realpath -m -- "$src")" ]]; then
+            msg2 "DST \`$dst' is correct."
         else
-            warn2 "DST \`$2' exists."
+            warn2 "DST \`$dst' exists."
         fi
     else
-        if [ -L "$2" ]; then
-            rm "$2"
+        if [[ -L $dst ]]; then
+            rm -- "$dst"
         fi
-        mkdir -p "${2%/*}"
-        ln -sT "$1" "$2"
+        [[ $dst == */* ]] && mkdir -p -- "${dst%/*}"
+        ln -sT -- "$src" "$dst"
     fi
 }
 
 kcp() { # TDOC: cp -rT $1 $2
-    msg "cp -rT $@"
-    if [ -e "$2" ]; then
-        if [ -L "$2" ] && [ "$(realpath "$(readlink "$2")")" = "$1" ]; then
-            msg2 "DST \`$2' is linked, but we want a copy."
+    local src="$1" dst="$2"
+    msg "cp -rT $*"
+    if [[ -e $dst ]]; then
+        if [[ -L $dst && "$(realpath -- "$dst" 2>/dev/null || true)" == "$(realpath -m -- "$src")" ]]; then
+            msg2 "DST \`$dst' is linked, but we want a copy."
         else
-            warn2 "DST \`$2' exists."
+            warn2 "DST \`$dst' exists."
         fi
     else
-        mkdir -p "${2%/*}"
-        cp -rT "$@"
+        if [[ -L $dst ]]; then
+            rm -- "$dst"
+        fi
+        [[ $dst == */* ]] && mkdir -p -- "${dst%/*}"
+        cp -rT -- "$@"
     fi
 }
 
 kmap() { # TDOC: try to map by using kcp or kln
     local from to
-    from="$(realpath "$1")"
-    to="$2"
+    from=$(realpath -- "$1")
+    to="${2:-}"
 
-    if [ -z "$to" ]; then
+    if [[ -z $to ]]; then
         warn "DST is empty"
-        return
+        return 0
     fi
 
-    if [ "$MAP_MODE" = "ln" ]; then
+    if [[ $MAP_MODE == ln ]]; then
         kln "$from" "$to"
-    elif  [ "$MAP_MODE" = "cp" ]; then
+    elif [[ $MAP_MODE == cp ]]; then
         kcp "$from" "$to"
     else
         if is_windows; then
@@ -110,20 +134,26 @@ kmap() { # TDOC: try to map by using kcp or kln
             kln "$from" "$to"
         fi
     fi
-
 }
 
 kmapp() { # TDOC: kmap "$1" "$2/${1##*/}"
-    kmap "$1" "${2%/}/${1##*/}"
+    local src="${1%/}" dst_dir="${2%/}"
+    kmap "$src" "${dst_dir}/${src##*/}"
 }
 
 get_tdoc() {
-    awk '{if ($0 ~ "# TDOC: " && $0 ~ /^[a-z]/) {sub(/\(.*?TDOC: /, ": "); print "#", $0}}' "$SCRIPT_FILE"
-    sed -z 's/\\\n/ /g' "$SCRIPT_FILE" | grep do_work | grep -Eo '[A-Z_]+=' | sed 's/^/# /g;s/=//g'
+    local line
+    while IFS= read -r line; do
+        if [[ $line =~ ^([a-z][a-z0-9_-]*)\(\).*#\ TDOC:\ (.*)$ ]]; then
+            printf '# %s: %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+        fi
+    done < "$SCRIPT_FILE"
+    printf '# DFS_DIR\n'
 }
 
 TDOC_BEGIN="######### TDOC_BEGIN"
 TDOC_END="######## TDOC_END"
+
 create_dotdfs() {
     msg "create \`.dfs' file"
     cat <<EOF > ./.dfs
@@ -149,18 +179,59 @@ restore() {
 EOF
 }
 
-edit_dotdfs() {
-    if [ ! -f "./.dfs" ]; then
-        create_dotdfs
-    else
-        sed -z -i "s|$TDOC_BEGIN.*$TDOC_END|$TDOC_BEGIN\n$(get_tdoc|sed -z 's/\n/::newline::/g')$TDOC_END|g;s/::newline::/\n/g" "./.dfs"
+_update_tdoc_block() {
+    local target="$1"
+    local tmp line in_block=0 replaced=0
+
+    tmp=$(mktemp "${target}.XXXXXX")
+    {
+        while IFS= read -r line || [[ -n $line ]]; do
+            if (( ! in_block )) && [[ $line == "$TDOC_BEGIN" ]]; then
+                in_block=1
+                replaced=1
+                printf '%s\n' "$TDOC_BEGIN"
+                get_tdoc
+                continue
+            fi
+            if (( in_block )); then
+                if [[ $line == "$TDOC_END" ]]; then
+                    in_block=0
+                    printf '%s\n' "$TDOC_END"
+                fi
+                continue
+            fi
+            printf '%s\n' "$line"
+        done < "$target"
+    } > "$tmp" || { rm -f -- "$tmp"; return 1; }
+
+    if (( in_block )); then
+        rm -f -- "$tmp"
+        warn "unterminated TDOC block in $target; skipping update"
+        return 0
     fi
-    "$EDITOR" "$(realpath ./.dfs)"
+
+    if (( replaced )); then
+        mv -- "$tmp" "$target"
+    else
+        rm -f -- "$tmp"
+    fi
 }
 
-help() {
-    cat <<EOF
-dfm --  Dot File Manager
+edit_dotdfs() {
+    local target
+    if [[ ! -f ./.dfs ]]; then
+        create_dotdfs
+        target=$(realpath -- ./.dfs)
+    else
+        target=$(realpath -- ./.dfs)
+        _update_tdoc_block "$target"
+    fi
+    "${EDITOR:-vi}" "$target"
+}
+
+_help() {
+    cat <<'EOF'
+dfs --  Dot File Manager
   s | store     store files
   r | restore   restore files
   e | edit      edit dfs file in the current dir
@@ -170,63 +241,73 @@ dfm --  Dot File Manager
 EOF
 }
 
-
 do_work() {
-    cd "$DFS_DIR"
+    cd -- "$DFS_DIR"
 
+    # shellcheck source=/dev/null
     source "$DFS_DIR/.dfs"
 
-    if [ "x$WORK_MODE" = "xstore" ]; then
+    if [[ $WORK_MODE == store ]]; then
         msg "Store $PWD/.dfs"
         store
-	msg "End"
-    elif [ "x$WORK_MODE" = 'xrestore' ]; then
-        msg "Store $PWD/.dfs"
+        msg "End"
+    elif [[ $WORK_MODE == restore ]]; then
+        msg "Restore $PWD/.dfs"
         restore
-	msg "End"
+        msg "End"
     else
-	error "Unknown WORK_MODE $WORK_MODE"
-	return 1
+        error "Unknown WORK_MODE $WORK_MODE"
+        return 1
     fi
 }
 
 cycle_and_work() {
-    local root_dir work_dir
-
-    # parse full path
-    root_dir="$PWD"
+    local root_dir="$PWD"
+    local -a dfs_files=()
+    local f sub_rc rc=0
 
     msg "BEGIN $root_dir"
-    for f in $(find "$root_dir" -name '.dfs' -type f); do
+    mapfile -t -d '' dfs_files < <(find "$root_dir" -name '.dfs' -type f -print0)
+
+    for f in "${dfs_files[@]}"; do
+        sub_rc=0
         set +e
-        # https://unix.stackexchange.com/questions/138463/do-parentheses-really-put-the-command-in-a-subshell
-        # work in a new sub shell process
         (
-            DFS_DIR="$(realpath "${f%/.dfs}")" \
-                   do_work
+            set -euo pipefail
+            DFS_DIR=$(realpath -- "${f%/.dfs}") \
+                do_work
         )
+        sub_rc=$?
         set -e
+        if (( sub_rc != 0 )); then
+            error "Failed processing $f (exit $sub_rc)"
+            rc=1
+        fi
     done
+
+    return "$rc"
 }
 
-if [ $# -eq 0 ]; then
-    help
-    exit
+if (( $# == 0 )); then
+    _help
+    exit 0
 fi
 
-while [ $# -gt 0 ]; do
+while (( $# > 0 )); do
     case "$1" in
-        -h|--help) help; exit ;;
-        e|edit) edit_dotdfs; exit ;;
-        s|store) WORK_MODE="store" ;;
+        -h|--help) _help; exit 0 ;;
+        e|edit)    edit_dotdfs; exit 0 ;;
+        s|store)   WORK_MODE="store" ;;
         r|restore) WORK_MODE="restore" ;;
-        tdoc) get_tdoc; exit ;;
-        --cp) MAP_MODE="cp" ;;
-        --ln) MAP_MODE="ln" ;;
-        -*) die "unknown option \`$1'" ;;
+        tdoc)      get_tdoc; exit 0 ;;
+        --cp)      MAP_MODE="cp" ;;
+        --ln)      MAP_MODE="ln" ;;
+        -*)        die "unknown option \`$1'" ;;
+        *)         die "unknown argument \`$1'" ;;
     esac
     shift
 done
 
+[[ $WORK_MODE != UNKNOWN ]] || die "missing command (use store, restore, edit, or tdoc)"
 
 cycle_and_work

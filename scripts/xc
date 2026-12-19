@@ -2,14 +2,23 @@
 
 set -euo pipefail
 
+ACTIVE_TMPDIRS=()
+_cleanup() {
+    local d
+    for d in "${ACTIVE_TMPDIRS[@]}"; do
+        [[ -d $d ]] && rm -rf -- "$d"
+    done
+}
+trap _cleanup EXIT
+
 die() {
-    echo -e "\033[1m\033[31m$*\033[0m" >&2
+    printf '\033[1m\033[31m%s\033[0m\n' "$*" >&2
     exit 1
 }
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") <command> <archive...>
+Usage: ${0##*/} <command> <archive...>
 
 Commands:
   l    List entries
@@ -19,88 +28,95 @@ EOF
 }
 
 strip_ext() {
-    local name
-    name="$(basename "$1")"
+    local name="${1##*/}"
     case "${name,,}" in
-        *.tar.gz|*.tar.bz2|*.tar.xz|*.tar.zst|*.tar.lz) name="${name%.*}" ;;&
-        *.tar.gz|*.tar.bz2|*.tar.xz|*.tar.zst|*.tar.lz|*.tar|*.tgz|*.tbz2|*.txz|*.tzst)
-            name="${name%.*}" ;;
-        *.gz|*.bz2|*.xz|*.zst|*.zip|*.jar|*.war|*.ear|*.7z|*.rar|*.exe)
-            name="${name%.*}" ;;
+        *.tar.gz|*.tar.bz2|*.tar.xz|*.tar.zst|*.tar.lz)
+            name="${name%.*}"
+            name="${name%.*}"
+            ;;
+        *.tar|*.tgz|*.tbz2|*.txz|*.tzst|*.gz|*.bz2|*.xz|*.zst|*.zip|*.jar|*.war|*.ear|*.7z|*.rar|*.exe)
+            name="${name%.*}"
+            ;;
     esac
-    echo "$name"
+    printf '%s\n' "$name"
 }
 
 list_entries() {
     local fn="$1"
     case "${fn,,}" in
-        *.tar.gz|*.tgz)       tar -tzf "$fn" ;;
-        *.tar.bz2|*.tbz2)     tar -tjf "$fn" ;;
-        *.tar.xz|*.txz)       tar -tJf "$fn" ;;
-        *.tar.zst|*.tzst)     tar --zstd -tf "$fn" ;;
-        *.tar)                 tar -tf "$fn" ;;
-        *.zip|*.jar|*.war|*.ear) unzip -Z1 "$fn" ;;
-        *.7z)                  7z l -slt "$fn" | grep '^Path = ' | sed 's/^Path = //' | tail -n +2 ;;
-        *.rar)                 unrar l "$fn" | awk 'NR>2 && !/^-/' | awk '{print $NF}' ;;
-        *.exe)                 7z l -slt "$fn" | grep '^Path = ' | sed 's/^Path = //' | tail -n +2 ;;
-        *.gz|*.bz2|*.xz|*.zst) echo "$(strip_ext "$fn")" ;;
-        *)                     die "Unsupported format: $fn" ;;
+        *.tar.gz|*.tgz)          tar --file="$fn" -tz ;;
+        *.tar.bz2|*.tbz2)        tar --file="$fn" -tj ;;
+        *.tar.xz|*.txz)          tar --file="$fn" -tJ ;;
+        *.tar.zst|*.tzst)        tar --zstd --file="$fn" -t ;;
+        *.tar)                   tar --file="$fn" -t ;;
+        *.zip|*.jar|*.war|*.ear) unzip -Z1 -- "$fn" ;;
+        *.7z|*.exe)              7z l -slt -- "$fn" | awk '/^Path = / { if (n++) print substr($0, 8) }' ;;
+        *.rar)                   unrar lb -- "$fn" ;;
+        *.gz|*.bz2|*.xz|*.zst)   printf '%s\n' "${ strip_ext "$fn"; }" ;;
+        *)                       die "Unsupported format: $fn" ;;
     esac
 }
 
 extract() {
     local fn="$1" dest="$2"
+    local base="${fn##*/}"
     case "${fn,,}" in
-        *.tar.gz|*.tgz)       tar -xzf "$fn" -C "$dest" ;;
-        *.tar.bz2|*.tbz2)     tar -xjf "$fn" -C "$dest" ;;
-        *.tar.xz|*.txz)       tar -xJf "$fn" -C "$dest" ;;
-        *.tar.zst|*.tzst)     tar --zstd -xf "$fn" -C "$dest" ;;
-        *.tar)                 tar -xf "$fn" -C "$dest" ;;
-        *.gz)                  mkdir -p "$dest" && gzip -dc "$fn" > "$dest/$(basename "${fn%.gz}")" ;;
-        *.bz2)                 mkdir -p "$dest" && bzip2 -dc "$fn" > "$dest/$(basename "${fn%.bz2}")" ;;
-        *.xz)                  mkdir -p "$dest" && xz -dc "$fn" > "$dest/$(basename "${fn%.xz}")" ;;
-        *.zst)                 mkdir -p "$dest" && zstd -dc "$fn" > "$dest/$(basename "${fn%.zst}")" ;;
-        *.zip|*.jar|*.war|*.ear) unzip -qo "$fn" -d "$dest" ;;
-        *.7z)                  7z x "$fn" -o"$dest" -y ;;
-        *.rar)                 unrar x "$fn" "$dest"/ ;;
-        *.exe)                 7z x "$fn" -o"$dest" -y ;;
-        *)                     die "Unsupported format: $fn" ;;
+        *.tar.gz|*.tgz)          tar --file="$fn" -xz -C "$dest" ;;
+        *.tar.bz2|*.tbz2)        tar --file="$fn" -xj -C "$dest" ;;
+        *.tar.xz|*.txz)          tar --file="$fn" -xJ -C "$dest" ;;
+        *.tar.zst|*.tzst)        tar --zstd --file="$fn" -x -C "$dest" ;;
+        *.tar)                   tar --file="$fn" -x -C "$dest" ;;
+        *.gz)                    mkdir -p -- "$dest" && gzip -dc -- "$fn" > "$dest/${base%.*}" ;;
+        *.bz2)                   mkdir -p -- "$dest" && bzip2 -dc -- "$fn" > "$dest/${base%.*}" ;;
+        *.xz)                    mkdir -p -- "$dest" && xz -dc -- "$fn" > "$dest/${base%.*}" ;;
+        *.zst)                   mkdir -p -- "$dest" && zstd -dc -- "$fn" > "$dest/${base%.*}" ;;
+        *.zip|*.jar|*.war|*.ear) unzip -qo -- "$fn" -d "$dest" ;;
+        *.7z|*.exe)              7z x -- "$fn" -o"$dest" -y ;;
+        *.rar)                   unrar x -- "$fn" "$dest/" ;;
+        *)                       die "Unsupported format: $fn" ;;
     esac
 }
 
 do_extract() {
     local fn="$1"
-    [ ! -f "$fn" ] && die "File not found: $fn"
+    [[ -f $fn ]] || die "File not found: $fn"
 
     local tmpdir
     tmpdir="$(mktemp -d -p . ".uncom-tmp-XXXXXX")"
+    ACTIVE_TMPDIRS+=("$tmpdir")
     extract "$fn" "$tmpdir"
 
-    local top_entries
+    local -a top_entries
+    shopt -s dotglob nullglob
     top_entries=("$tmpdir"/*)
-    if [ ${#top_entries[@]} -eq 1 ] && [ -e "${top_entries[0]}" ]; then
+    shopt -u dotglob nullglob
+
+    if (( ${#top_entries[@]} == 0 )); then
+        rm -rf -- "$tmpdir"
+        printf '\033[33mEmpty archive: %s\033[0m\n' "$fn" >&2
+        return 0
+    elif (( ${#top_entries[@]} == 1 )); then
         local item="${top_entries[0]}"
-        local name="$(basename "$item")"
-        if [ -e "$name" ]; then
-            rm -rf "$tmpdir"
+        local name
+        name="${item##*/}"
+        if [[ -e $name || -L $name ]]; then
             die "Conflict: '$name' already exists in current directory"
         fi
-        mv "$item" "$name"
-        rm -rf "$tmpdir"
-        echo -e "\033[32mExtracted $fn -> $name\033[0m"
+        mv -- "$item" "$name"
+        rm -rf -- "$tmpdir"
+        printf '\033[32mExtracted %s -> %s\033[0m\n' "$fn" "$name"
     else
         local dest
-        dest="$(strip_ext "$fn")"
-        if [ -e "$dest" ]; then
-            rm -rf "$tmpdir"
+        dest="${ strip_ext "$fn"; }"
+        if [[ -e $dest || -L $dest ]]; then
             die "Conflict: '$dest' already exists in current directory"
         fi
-        mv "$tmpdir" "$dest"
-        echo -e "\033[32mExtracted $fn -> $dest/\033[0m"
+        mv -- "$tmpdir" "$dest"
+        printf '\033[32mExtracted %s -> %s/\033[0m\n' "$fn" "$dest"
     fi
 }
 
-[ $# -lt 2 ] && usage
+(( $# >= 2 )) || usage
 
 cmd="$1"
 shift
@@ -108,7 +124,7 @@ shift
 case "$cmd" in
     l)
         for f in "$@"; do
-            [ ! -f "$f" ] && die "File not found: $f"
+            [[ -f $f ]] || die "File not found: $f"
             list_entries "$f"
         done
         ;;

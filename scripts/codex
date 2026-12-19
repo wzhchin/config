@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-source ~/.profile.d/mitm-proxy.sh
-/usr/bin/codex "$@"
+[[ -r ~/.profile.d/mitm-proxy.sh ]] && source ~/.profile.d/mitm-proxy.sh
+exec /usr/bin/codex "$@"

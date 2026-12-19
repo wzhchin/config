@@ -1,39 +1,30 @@
 #!/usr/bin/env bash
 
-set -eu
+set -euo pipefail
+
 WORK_DIR="$PWD"
 LOG_DIR="${WORK_DIR}/htx-log"
 
-msg() { echo -e "\033[32m==> \033[0m$(date +%H:%M:%S) ~ $*" >&2; }
-msg2() { echo -e "\033[32m -> \033[0m$(date +%H:%M:%S) ~ $*" >&2; }
-warn() { echo -e "\033[33m==> \033[0m$(date +%H:%M:%S) ~ $*" >&2; }
-warn2() { echo -e "\033[33m -> \033[0m$(date +%H:%M:%S) ~ $*" >&2; }
-error() { echo -e "\033[31m==> $(date +%H:%M:%S) ~ $*\033[0m" >&2; }
-error2() { echo -e "\033[31m -> $(date +%H:%M:%S) ~ $*\033[0m" >&2; }
+msg() { printf '\033[32m==> \033[0m%(%H:%M:%S)T ~ %s\n' -1 "$*" >&2; }
+warn() { printf '\033[33m==> \033[0m%(%H:%M:%S)T ~ %s\n' -1 "$*" >&2; }
+error() { printf '\033[31m==> %(%H:%M:%S)T ~ %s\033[0m\n' -1 "$*" >&2; }
 die() {
     error "$*"
     exit 1
 }
-die2() {
-    error2 "$*"
-    exit 1
-}
-indent() { awk "{print \"$1\", strftime(\"%H:%M:%S\", systime()), \"-\", \$0}"; }
 
 _create() {
-    local req_file method
-
-    req_file="$1"
-    method="$2"
+    local req_file="$1" method="$2" created_at
+    printf -v created_at '%(%Y%m%d-%H%M%S)T' -1
 
     cat >"$req_file" <<EOF
 #!/usr/bin/env bash
 
-set -eu; CURL_ARGS=(); DEBUG="\${DEBUG:-false}"
-\$DEBUG && { set -x; CURL_ARGS+="-v"; }
+set -euo pipefail; CURL_ARGS=(); DEBUG="\${DEBUG:-false}"
+[[ \$DEBUG == true ]] && { set -x; CURL_ARGS+=("-v"); } || true
 
 ###########################
-# CREATE_AT: $(date +%Y%m%d-%H%M%S)
+# CREATE_AT: ${created_at}
 
 
 
@@ -52,10 +43,9 @@ HEADERS=(
 )
 
 ###########################
-# Body Part 
-BODY="\$(cat <<EOB
+# Body Part
+IFS= read -r -d '' BODY <<'EOB' || true
 EOB
-)"
 
 
 #########################
@@ -65,120 +55,139 @@ for h in "\${HEADERS[@]}"; do
     CURL_ARGS+=('-H' "\$h")
 done
 
-[ "\${METHOD,,}" = "get" ] || CURL_ARGS+=('-d' "\$BODY")
+[[ \${METHOD,,} == "get" ]] || CURL_ARGS+=('-d' "\$BODY")
 
 curl "\${CURL_ARGS[@]}"
 EOF
 }
 
 _create_simple() {
-    local req_file
-
-    req_file="$1"
+    local req_file="$1" created_at
+    printf -v created_at '%(%Y%m%d-%H%M%S)T' -1
 
     cat >"$req_file" <<EOF
 #!/usr/bin/env bash
 
-set -eu; CURL_ARGS=(); DEBUG="\${DEBUG:-false}"
-\$DEBUG && { set -x; CURL_ARGS+="-v"; }
+set -euo pipefail; CURL_ARGS=(); DEBUG="\${DEBUG:-false}"
+[[ \$DEBUG == true ]] && { set -x; CURL_ARGS+=("-v"); } || true
 
 ###########################
-# CREATE_AT: $(date +%Y%m%d-%H%M%S)
+# CREATE_AT: ${created_at}
 
 
 EOF
 }
 
 _edit() {
-    local title req_file method
-    method="$2"
-    title="$1"
+    local title="$1" method="$2" req_file today
 
-    if test -f "$title"; then
-        req_file="$(realpath "$title")"
+    if [[ -f $title ]]; then
+        req_file="$(realpath -- "$title")"
     else
-        if echo "$title" | grep -E '^.*.htx$'; then
-            req_file="$(realpath "$title")"
+        if [[ $title == *.htx ]]; then
+            req_file="$(realpath -m -- "$title")"
         else
-		req_file="${WORK_DIR}/$(date +%y%m-%d)-${title}-${method,,}.htx"
+            printf -v today '%(%y%m-%d)T' -1
+            req_file="${WORK_DIR}/${today}-${title}-${method,,}.htx"
         fi
-        if ! test -f "$req_file"; then
-	   if [ "${method,,}" = "simple" ]; then
-               _create_simple "$req_file"
-	   else
-               _create "$req_file" "$method"
-	   fi
+        if [[ ! -f $req_file ]]; then
+            if [[ ${method,,} == "simple" ]]; then
+                _create_simple "$req_file"
+            else
+                _create "$req_file" "$method"
+            fi
         fi
     fi
-    vim "$req_file"
+    "${EDITOR:-vim}" "$req_file"
 }
 
 _exec() {
-    local log_file req_file
-
-    req_file="$1"
-    log_file="${LOG_DIR}/${req_file##*/}--$(date +%y%m-%d-%H%M%S)-${RANDOM}.log"
+    local req_file="$1" log_file ts
+    printf -v ts '%(%y%m-%d-%H%M%S)T' -1
+    log_file="${LOG_DIR}/${req_file##*/}--${ts}-${SRANDOM}.log"
 
     mkdir -p "$LOG_DIR"
 
     msg "Begin to request: $log_file"
     bash "$req_file" |& tee "$log_file"
-    echo
+    printf '\n'
     msg "Finished: $log_file"
 }
 
 _list() {
-    cd "${WORK_DIR}"
-    ls -lh *.htx
+    (
+        shopt -s nullglob
+        local -a files=("${WORK_DIR}"/*.htx)
+        if (( ${#files[@]} == 0 )); then
+            warn "no .htx files in ${WORK_DIR}"
+            return 0
+        fi
+        ls -lh -- "${files[@]}"
+    )
 }
 
 _help() {
-    cat <<EOF
-ep <file>
-eg <file>
-e | edit <file> <method>
-x | exec <file>
-l | ls list
+    cat <<'EOF'
+Usage: htx <command> [args...]
+
+Commands:
+  ep <file>               Edit/create a POST request
+  eg <file>               Edit/create a GET request
+  es | editsimple <file>  Edit/create a simple script
+  e | edit <file> <method> Edit/create a request with given HTTP method
+  x | exec <file>         Execute a request script and log output
+  D | debug <file>        Execute a request script with DEBUG=true
+  l | ls | list           List .htx files in the current directory
+  -h | --help             Show this help message
 EOF
 }
 
-if [ $# -eq 0 ]; then
+if (( $# == 0 )); then
     _help
+    exit 0
 fi
 
-while [ $# -gt 0 ]; do
+while (( $# > 0 )); do
     case "$1" in
     ep)
+        (( $# >= 2 )) || die "'ep' requires <file>"
         _edit "$2" post
         shift
         ;;
     eg)
+        (( $# >= 2 )) || die "'eg' requires <file>"
         _edit "$2" get
         shift
         ;;
     e | edit)
+        (( $# >= 3 )) || die "'$1' requires <file> <method>"
         _edit "$2" "$3"
-        shift
-        shift
+        shift 2
         ;;
     es | editsimple)
+        (( $# >= 2 )) || die "'$1' requires <file>"
         _edit "$2" "simple"
         shift
         ;;
     x | exec)
+        (( $# >= 2 )) || die "'$1' requires <file>"
         _exec "$2"
         shift
         ;;
     D | debug)
-	export DEBUG=true
-	_exec "$2"
+        (( $# >= 2 )) || die "'$1' requires <file>"
+        DEBUG=true _exec "$2"
         shift
-	;;
+        ;;
     l | ls | list)
         _list
         ;;
+    -h | --help)
+        _help
+        exit 0
+        ;;
     *)
-        die "unknown option $1"
+        die "unknown option: $1"
         ;;
     esac
     shift
