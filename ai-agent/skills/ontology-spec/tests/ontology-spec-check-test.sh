@@ -1,0 +1,374 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+check_script="$script_dir/../scripts/ontology-spec-check"
+test_root=$(mktemp -d)
+trap 'rm -rf -- "$test_root"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$1" >&2
+  exit 1
+}
+
+assert_ok() {
+  local label=$1
+  shift
+  if ! "$@" >/dev/null 2>&1; then
+    printf 'Command output for %s:\n' "$label" >&2
+    "$@" >&2 || true
+    fail "expected success: $label"
+  fi
+}
+
+assert_fail_contains() {
+  local label=$1
+  local needle=$2
+  shift 2
+  local output
+  if output=$("$@" 2>&1); then
+    fail "expected failure ($label), but succeeded with: $output"
+  fi
+  if ! printf '%s' "$output" | grep -Fq -- "$needle"; then
+    fail "$label: expected error containing '$needle', got: $output"
+  fi
+}
+
+# 1. Valid 4-model ontology (single-file layout)
+ont="$test_root/valid/docs/ontology"
+mkdir -p "$ont"
+
+cat >"$ont/objects.yaml" <<'EOF'
+objects:
+  - id: O-order
+    name: Order
+    summary: Customer purchase order.
+    identity: order_id
+    attributes:
+      - name: order_id
+        type: string
+        required: true
+      - name: paid_amount
+        type: number
+        required: true
+      - name: status
+        type: enum
+        required: true
+        values: [created, paid, refunded]
+    states:
+      field: status
+      initial: created
+      transitions:
+        - from: created
+          to: paid
+          via: A-pay-order
+        - from: paid
+          to: refunded
+          via: A-issue-refund
+  - id: O-refund
+    name: Refund
+    summary: Refund issued against an order.
+    identity: refund_id
+    attributes:
+      - name: refund_id
+        type: string
+        required: true
+      - name: amount
+        type: number
+        required: true
+EOF
+
+cat >"$ont/relations.yaml" <<'EOF'
+relations:
+  - id: REL-order-has-refund
+    from: O-order
+    to: O-refund
+    cardinality: 1:n
+    lifecycle: composite
+    meaning: An order has zero or more refunds.
+EOF
+
+cat >"$ont/actions.yaml" <<'EOF'
+actions:
+  - id: A-pay-order
+    summary: Mark an order as paid.
+    actors: [customer]
+    target: O-order
+    mutates: write
+    confirmation: none
+    idempotency:
+      key: payment_id
+      on_repeat: return-existing
+  - id: A-issue-refund
+    summary: Issue a refund for a paid order.
+    actors: [billing-operator]
+    target: O-order
+    related_objects: [O-refund]
+    mutates: write
+    confirmation: user
+    idempotency:
+      key: request_id
+      on_repeat: return-existing
+  - id: A-list-orders
+    summary: List matching orders.
+    mutates: read
+EOF
+
+cat >"$ont/rules.yaml" <<'EOF'
+rules:
+  - id: R-refund-within-paid-amount
+    kind: invariant
+    applies_to: [O-order, O-refund, REL-order-has-refund, A-issue-refund]
+    enforcement: both
+    statement: When A-issue-refund runs, the system MUST reject amounts exceeding remaining paid_amount.
+  - id: R-cli-json-empty-output
+    kind: contract
+    surface: cli
+    applies_to: [A-list-orders]
+    enforcement: test-verified
+    statement: When A-list-orders runs with --json and matches nothing, the system MUST print [] and exit 0.
+EOF
+
+assert_ok "valid canonical ontology" "$check_script" "$ont"
+
+# 2. Subdirectory scale-up layout
+sub_ont="$test_root/subdir/docs/ontology"
+mkdir -p "$sub_ont/objects" "$sub_ont/rules"
+cp "$ont/objects.yaml" "$sub_ont/objects/commerce.yaml"
+cp "$ont/relations.yaml" "$sub_ont/relations.yaml"
+cp "$ont/actions.yaml" "$sub_ont/actions.yaml"
+cp "$ont/rules.yaml" "$sub_ont/rules/billing.yaml"
+assert_ok "subdirectory scale-up layout" "$check_script" "$sub_ont"
+
+# 3. Pure CLI/tool project with ONLY contract rules (no objects/relations/actions)
+cli_ont="$test_root/cli-only/docs/ontology"
+mkdir -p "$cli_ont"
+cat >"$cli_ont/rules.yaml" <<'EOF'
+rules:
+  - id: R-csv-rfc4180-escaping
+    kind: contract
+    surface: format
+    enforcement: test-verified
+    statement: When exporting CSV fields with commas, the system MUST escape them per RFC 4180.
+EOF
+assert_ok "pure rules-only project" "$check_script" "$cli_ont"
+
+# 4. Schema & referential integrity error checks
+bad_ont="$test_root/bad/docs/ontology"
+mkdir -p "$bad_ont"
+cp "$ont/"*.yaml "$bad_ont/"
+
+# 4a. Action.rules forbidden
+cat >>"$bad_ont/actions.yaml" <<'EOF'
+  - id: A-bad-action
+    summary: Uses deprecated rules field.
+    mutates: read
+    rules: [R-refund-within-paid-amount]
+EOF
+assert_fail_contains "Action.rules forbidden" "link rules unidirectionally" "$check_script" "$bad_ont"
+
+# 4b. Write action missing required fields
+cp "$ont/actions.yaml" "$bad_ont/actions.yaml"
+cat >>"$bad_ont/actions.yaml" <<'EOF'
+  - id: A-unsafe-write
+    summary: Missing write safeguards.
+    mutates: write
+EOF
+assert_fail_contains "write action missing target" "write action must specify 'target'" "$check_script" "$bad_ont"
+
+# 4c. Rule with two MUSTs
+cp "$ont/actions.yaml" "$bad_ont/actions.yaml"
+cat >>"$bad_ont/rules.yaml" <<'EOF'
+  - id: R-two-musts
+    kind: contract
+    surface: cli
+    enforcement: test-verified
+    statement: The system MUST log and MUST exit 1.
+EOF
+assert_fail_contains "rule with two MUSTs" "exact word 'MUST' once (found 2)" "$check_script" "$bad_ont"
+
+# 4d. Domain rule missing applies_to
+cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
+cat >>"$bad_ont/rules.yaml" <<'EOF'
+  - id: R-orphan-invariant
+    kind: invariant
+    enforcement: test-verified
+    statement: The system MUST keep amounts non-negative.
+EOF
+assert_fail_contains "domain rule missing applies_to" "must declare a non-empty 'applies_to'" "$check_script" "$bad_ont"
+
+# 4e. Contract rule missing surface
+cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
+cat >>"$bad_ont/rules.yaml" <<'EOF'
+  - id: R-no-surface
+    kind: contract
+    enforcement: test-verified
+    statement: The system MUST print valid JSON.
+EOF
+assert_fail_contains "contract rule missing surface" "contract rule must specify 'surface'" "$check_script" "$bad_ont"
+
+# 4f. State transition referencing action that does not touch the object
+cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
+sed -i 's/via: A-issue-refund/via: A-list-orders/' "$bad_ont/objects.yaml"
+assert_fail_contains "transition action mismatch" "does not target or relate to 'O-order'" "$check_script" "$bad_ont"
+
+# 5. Impact analysis (direct + transitive)
+impact_out=$("$check_script" impact O-refund --ontology-dir "$ont")
+printf '%s' "$impact_out" | grep -Fq 'Direct dependents (3): A-issue-refund, R-refund-within-paid-amount, REL-order-has-refund' \
+  || fail "unexpected direct dependents: $impact_out"
+printf '%s' "$impact_out" | grep -Fq 'Transitive dependents (2): A-pay-order, O-order' \
+  || fail "unexpected transitive dependents: $impact_out"
+
+assert_fail_contains "impact unknown ID" "Unknown ontology ID" "$check_script" impact O-nonexistent --ontology-dir "$ont"
+
+# 5b. Newly initialized empty docs/ontology passes cleanly
+empty_ont="$test_root/empty/docs/ontology"
+mkdir -p "$empty_ont"
+assert_ok "empty ontology dir" "$check_script" "$empty_ont"
+
+# 5c. Duplicate ID across split files fails
+dup_ont="$test_root/dup/docs/ontology"
+mkdir -p "$dup_ont/rules"
+cp "$cli_ont/rules.yaml" "$dup_ont/rules/a.yaml"
+cp "$cli_ont/rules.yaml" "$dup_ont/rules/b.yaml"
+assert_fail_contains "duplicate ID across files" "duplicate id 'R-csv-rfc4180-escaping'" "$check_script" "$dup_ont"
+
+# 6. Delta dry-run: valid add + modify + remove
+proposal="$test_root/proposal-ok.md"
+cat >"$proposal" <<'EOF'
+# Change: add-audit-rule
+
+Status: draft
+
+## Purpose
+Add a positive-amount rule and refine CLI contract.
+
+## Ontology delta
+
+### R-refund-positive-amount
+Operation: add
+Target file: `docs/ontology/rules.yaml`
+Stories: US1
+Acceptance scenarios: US1/S1
+Before: None
+After:
+```yaml
+id: R-refund-positive-amount
+kind: precondition
+applies_to: [A-issue-refund]
+enforcement: both
+statement: When A-issue-refund is requested with non-positive amount, the system MUST reject the request.
+```
+
+### R-cli-json-empty-output
+Operation: modify
+Target file: `docs/ontology/rules.yaml`
+Stories: US1
+Acceptance scenarios: US1/S2
+Before:
+```yaml
+id: R-cli-json-empty-output
+kind: contract
+surface: cli
+applies_to: [A-list-orders]
+enforcement: test-verified
+statement: When A-list-orders runs with --json and matches nothing, the system MUST print [] and exit 0.
+```
+After:
+```yaml
+id: R-cli-json-empty-output
+kind: contract
+surface: cli
+applies_to: [A-list-orders]
+enforcement: test-verified
+statement: When A-list-orders runs with --json and matches zero orders, the system MUST print [] and exit 0.
+```
+
+## Impact analysis
+None.
+EOF
+
+assert_ok "delta dry-run valid add+modify" "$check_script" "$ont" --delta "$proposal"
+
+# 6b. Delta pure refactor (None)
+refactor_proposal="$test_root/proposal-refactor.md"
+cat >"$refactor_proposal" <<'EOF'
+# Change: internal-cleanup
+
+Status: draft
+
+## Ontology delta
+
+None.
+
+## Preservation checks
+A-issue-refund
+EOF
+assert_ok "delta pure refactor" "$check_script" "$ont" --delta "$refactor_proposal"
+
+# 6c. Delta baseline drift detection
+drift_proposal="$test_root/proposal-drift.md"
+sed 's/matches nothing/matches old wording/' "$proposal" >"$drift_proposal"
+assert_fail_contains "delta baseline drift" "baseline does not match" "$check_script" "$ont" --delta "$drift_proposal"
+
+# 6d. Delta removing an object still referenced by relation/action/rule fails
+bad_remove="$test_root/proposal-bad-remove.md"
+cat >"$bad_remove" <<'EOF'
+# Change: drop-refund
+
+## Ontology delta
+
+### O-refund
+Operation: remove
+Before:
+```yaml
+id: O-refund
+name: Refund
+summary: Refund issued against an order.
+identity: refund_id
+attributes:
+  - name: refund_id
+    type: string
+    required: true
+  - name: amount
+    type: number
+    required: true
+```
+After: None
+EOF
+assert_fail_contains "delta remove dangling ref" "must reference an existing object" "$check_script" "$ont" --delta "$bad_remove"
+
+# 7. Traceability scanning (--trace and --ignore and --delta + --trace)
+tests_dir="$test_root/sample-tests"
+mkdir -p "$tests_dir"
+cat >"$tests_dir/test_refund.py" <<'EOF'
+# Covers A-pay-order, A-issue-refund, R-refund-within-paid-amount
+def test_refund():
+    pass
+EOF
+
+assert_fail_contains "trace reports uncovered IDs" "UNCOVERED: A-list-orders" \
+  "$check_script" "$ont" --trace "$tests_dir"
+
+assert_ok "trace passes with --ignore for exempted IDs" \
+  "$check_script" "$ont" --trace "$tests_dir" --ignore A-list-orders --ignore R-cli-json-empty-output
+
+cat >"$tests_dir/test_cli.py" <<'EOF'
+# Covers A-list-orders and R-cli-json-empty-output
+def test_cli_json():
+    pass
+EOF
+
+assert_ok "trace passes when all A-* and R-* are covered" \
+  "$check_script" "$ont" --trace "$tests_dir"
+
+# Combined --delta + --trace catches newly added uncovered rule R-refund-positive-amount
+assert_fail_contains "delta+trace catches new uncovered rule" "UNCOVERED: R-refund-positive-amount" \
+  "$check_script" "$ont" --delta "$proposal" --trace "$tests_dir"
+
+# Unknown --ignore ID fails cleanly
+assert_fail_contains "unknown ignore ID fails" "unknown action/rule ID" \
+  "$check_script" "$ont" --trace "$tests_dir" --ignore R-does-not-exist
+
+printf 'PASS: ontology-spec-check\n'

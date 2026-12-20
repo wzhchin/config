@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Export Mermaid ER diagrams, state diagrams, and rule coverage tables from docs/ontology/."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from _ontology_lib import (  # noqa: E402
+    apply_delta,
+    load_ontology,
+    parse_proposal_delta,
+    validate_ontology,
+)
+
+MERMAID_CARD = {
+    "1:1": "||--||",
+    "1:n": "||--o{",
+    "n:1": "}o--||",
+    "n:m": "}o--o{",
+}
+
+
+def _mermaid_id(raw_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_]", "_", raw_id)
+
+
+def _escape_table(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ").strip()
+
+
+def render_mermaid_report(data: dict[str, dict[str, dict[str, Any]]]) -> str:
+    objects = data["objects"]
+    relations = data["relations"]
+    actions = data["actions"]
+    rules = data["rules"]
+
+    lines: list[str] = ["# Ontology Export", ""]
+
+    # 1. ER Diagram
+    lines.append("## Objects and Relations")
+    lines.append("")
+    if objects:
+        lines.append("```mermaid")
+        lines.append("erDiagram")
+        for obj_id in sorted(objects):
+            obj = objects[obj_id]
+            mid = _mermaid_id(obj_id)
+            lines.append(f"    {mid} {{")
+            for attr in obj.get("attributes") or []:
+                aname = attr["name"]
+                atype = attr["type"]
+                pk = " PK" if aname == obj.get("identity") else ""
+                lines.append(f"        {atype} {aname}{pk}")
+            lines.append("    }")
+        for rel_id in sorted(relations):
+            rel = relations[rel_id]
+            src = _mermaid_id(rel["from"])
+            dst = _mermaid_id(rel["to"])
+            edge = MERMAID_CARD.get(rel["cardinality"], "||--o{")
+            lines.append(f'    {src} {edge} {dst} : "{rel_id}"')
+        lines.append("```")
+    else:
+        lines.append("None.")
+    lines.append("")
+
+    # 2. State Diagrams
+    stateful = [oid for oid in sorted(objects) if objects[oid].get("states")]
+    lines.append("## Object State Machines")
+    lines.append("")
+    if stateful:
+        for obj_id in stateful:
+            obj = objects[obj_id]
+            states = obj["states"]
+            lines.append(f"### {obj_id} ({obj['name']})")
+            lines.append("")
+            lines.append("```mermaid")
+            lines.append("stateDiagram-v2")
+            lines.append(f"    [*] --> {states['initial']}")
+            for tr in states["transitions"]:
+                lines.append(f"    {tr['from']} --> {tr['to']} : {tr['via']}")
+            lines.append("```")
+            lines.append("")
+    else:
+        lines.append("None.")
+        lines.append("")
+
+    # 3. Action x Rule Matrix
+    rules_by_action: dict[str, list[str]] = {aid: [] for aid in actions}
+    for rule_id in sorted(rules):
+        rule = rules[rule_id]
+        for ref in rule.get("applies_to") or []:
+            if ref in rules_by_action:
+                rules_by_action[ref].append(rule_id)
+
+    lines.append("## Actions and Governing Rules")
+    lines.append("")
+    if actions:
+        lines.append("| Action | Mutates | Target | Actors | Confirmation | Governing Rules |")
+        lines.append("|---|---|---|---|---|---|")
+        for act_id in sorted(actions):
+            act = actions[act_id]
+            target = act.get("target") or "-"
+            actors = ", ".join(act.get("actors") or []) or "-"
+            conf = act.get("confirmation") or "-"
+            gov = ", ".join(rules_by_action[act_id]) or "-"
+            lines.append(
+                f"| `{act_id}` | {act['mutates']} | `{target}` | {_escape_table(actors)} | {conf} | {_escape_table(gov)} |"
+            )
+    else:
+        lines.append("None.")
+    lines.append("")
+
+    # 4. Contract Rules
+    contracts = [rid for rid in sorted(rules) if rules[rid].get("kind") == "contract"]
+    lines.append("## Contract Rules")
+    lines.append("")
+    if contracts:
+        lines.append("| Rule | Surface | Applies To | Enforcement | Statement |")
+        lines.append("|---|---|---|---|---|")
+        for rid in contracts:
+            rule = rules[rid]
+            applies = ", ".join(f"`{t}`" for t in (rule.get("applies_to") or [])) or "-"
+            lines.append(
+                f"| `{rid}` | {rule['surface']} | {applies} | {rule['enforcement']} | {_escape_table(rule['statement'])} |"
+            )
+    else:
+        lines.append("None.")
+    lines.append("")
+
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="ontology-spec-export",
+        description="Export visual diagrams and coverage matrices from docs/ontology/.",
+    )
+    parser.add_argument(
+        "ontology_dir",
+        nargs="?",
+        default="docs/ontology",
+        help="Path to docs/ontology directory (default: docs/ontology)",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["mermaid"],
+        default="mermaid",
+        help="Export format (default: mermaid)",
+    )
+    parser.add_argument(
+        "--delta",
+        help="Path to proposal.md; export the post-merge preview in memory",
+    )
+    args = parser.parse_args()
+
+    data, errors = load_ontology(Path(args.ontology_dir))
+    if args.delta:
+        entries, parse_errors = parse_proposal_delta(Path(args.delta))
+        errors.extend(parse_errors)
+        if not parse_errors:
+            data, apply_errors = apply_delta(data, entries)
+            errors.extend(apply_errors)
+
+    if not errors:
+        errors.extend(validate_ontology(data))
+
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+
+    print(render_mermaid_report(data))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

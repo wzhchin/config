@@ -24,18 +24,18 @@ else
 fi
 
 mkdir -p \
-  "$project_root/docs/specs" \
+  "$project_root/docs/ontology" \
   "$project_root/docs/changes/now" \
   "$project_root/docs/changes/ended" \
   "$project_root/docs/lessons-learned"
 
-prompt_marker='<!-- light-spec:start -->'
+prompt_marker='<!-- ontology-spec:start -->'
 prompt=$(cat <<'EOF'
-<!-- light-spec:start -->
-## Light Spec
+<!-- ontology-spec:start -->
+## Ontology Spec
 
-Use the `light-spec` skill to initialize or maintain project specifications, change records, and reusable lessons under `docs/`.
-<!-- light-spec:end -->
+Use the `ontology-spec` skill to initialize or maintain the project ontology (`docs/ontology/`), change proposals, and reusable lessons under `docs/`.
+<!-- ontology-spec:end -->
 EOF
 )
 
@@ -55,7 +55,7 @@ elif ! grep -Fq -- "$prompt_marker" "$instructions_file"; then
   updated_count=1
 fi
 
-printf 'Initialized Light Spec directories under %s/docs\n' "$project_root"
+printf 'Initialized Ontology Spec directories under %s/docs\n' "$project_root"
 
 if (( updated_count == 0 )); then
   printf 'No root AGENTS.md required an update.\n'

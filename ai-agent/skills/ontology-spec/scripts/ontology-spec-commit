@@ -8,7 +8,7 @@ usage() {
 }
 
 fail() {
-  printf 'light-spec-commit: %s\n' "$1" >&2
+  printf 'ontology-spec-commit: %s\n' "$1" >&2
   exit 1
 }
 

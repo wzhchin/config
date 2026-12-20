@@ -1,0 +1,196 @@
+# Ontology Schema Reference
+
+Canonical ontology files live under `docs/ontology/`. Each category can be stored as a single file (`objects.yaml`, `relations.yaml`, `actions.yaml`, `rules.yaml`) or split into a subdirectory (`objects/*.yaml`, `relations/*.yaml`, `actions/*.yaml`, `rules/*.yaml`). Create only the files the project actually needs.
+
+## Global ID rules
+
+- Every ID is globally unique across all files in `docs/ontology/`.
+- Use meaningful lowercase kebab-case slugs after the prefix. Never use numeric IDs such as `O1` or `R1`.
+- Prefixes:
+  - Objects: `O-<kebab-slug>` (regex: `^O-[a-z0-9]+(?:-[a-z0-9]+)*$`)
+  - Relations: `REL-<kebab-slug>` (regex: `^REL-[a-z0-9]+(?:-[a-z0-9]+)*$`)
+  - Actions: `A-<kebab-slug>` (regex: `^A-[a-z0-9]+(?:-[a-z0-9]+)*$`)
+  - Rules: `R-<kebab-slug>` (regex: `^R-[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+## 1. Objects (`objects.yaml` or `objects/*.yaml`)
+
+Top-level key: `objects` (list of object items).
+
+Required fields:
+- `id`: `O-<kebab-slug>`
+- `name`: human-readable name (non-empty string)
+- `summary`: one-sentence domain definition (non-empty string)
+- `identity`: primary identifier attribute name (non-empty string; must exist in `attributes`)
+- `attributes`: non-empty list of `{ name, type, required, values?, constraints?, summary? }`
+  - Allowed `type`: `string | number | integer | boolean | datetime | enum | object | list`
+  - When `type: enum`, `values` MUST be a non-empty list of strings.
+
+Optional fields:
+- `states`: lifecycle state machine
+  - `field`: name of an `enum` attribute declared in `attributes`
+  - `initial`: state value present in that attribute's `values`
+  - `transitions`: non-empty list of `{ from, to, via }`
+    - `from` and `to` MUST be present in the state attribute's `values`.
+    - `via` MUST reference an existing `A-*` whose `target` or `related_objects` includes this `O-*`.
+
+```yaml
+objects:
+  - id: O-order
+    name: Order
+    summary: A confirmed customer purchase that can be paid and partially or fully refunded.
+    identity: order_id
+    attributes:
+      - name: order_id
+        type: string
+        required: true
+      - name: paid_amount
+        type: number
+        required: true
+        constraints: ">= 0"
+      - name: status
+        type: enum
+        required: true
+        values: [created, paid, refunded, closed]
+    states:
+      field: status
+      initial: created
+      transitions:
+        - from: created
+          to: paid
+          via: A-pay-order
+        - from: paid
+          to: refunded
+          via: A-issue-refund
+```
+
+## 2. Relations (`relations.yaml` or `relations/*.yaml`)
+
+Top-level key: `relations` (list of relation items).
+
+Required fields:
+- `id`: `REL-<kebab-slug>`
+- `from`: existing `O-*`
+- `to`: existing `O-*`
+- `cardinality`: `1:1 | 1:n | n:1 | n:m`
+- `meaning`: one-sentence business semantics (non-empty string)
+
+Optional fields:
+- `lifecycle`: `composite | reference` (default: `reference`)
+- `inverse`: reverse relationship label (string)
+
+```yaml
+relations:
+  - id: REL-order-has-refund
+    from: O-order
+    to: O-refund
+    cardinality: 1:n
+    lifecycle: composite
+    meaning: An order records zero or more refund requests issued against its paid amount.
+```
+
+## 3. Actions (`actions.yaml` or `actions/*.yaml`)
+
+Top-level key: `actions` (list of action items).
+
+Actions represent public domain operations or executable entry points (use cases, API endpoints, CLI commands, Agent tools), not internal helper functions. Do NOT add a `rules` list to actions; rules link to actions via `Rule.applies_to`.
+
+Required fields:
+- `id`: `A-<kebab-slug>`
+- `summary`: one-sentence action semantics (non-empty string)
+- `mutates`: `read | write`
+
+Conditionally required fields:
+- When `mutates: write`:
+  - `target`: existing `O-*` (required)
+  - `actors`: non-empty list of role/principal names (required)
+  - `confirmation`: `none | user | approval` (required)
+  - `idempotency`: mapping `{ key, on_repeat }` or string `non-idempotent` (required)
+    - When mapping: `key` (non-empty string) and `on_repeat` (`return-existing | reject | no-op`)
+- When `mutates: read`:
+  - `target` is optional (if set, MUST be an existing `O-*`).
+  - `actors`, `confirmation`, `idempotency` are optional.
+
+Optional fields:
+- `related_objects`: list of existing `O-*`
+- `inputs`: list of `{ name, type, required, summary? }` (same allowed `type` enum as Object attributes)
+- `preconditions`: list of non-empty strings
+- `effects`: list of non-empty strings
+- `failure_modes`: list of `{ condition, outcome }`
+
+```yaml
+actions:
+  - id: A-issue-refund
+    summary: Issue a full or partial refund against a paid order.
+    actors: [billing-operator, refund-agent]
+    target: O-order
+    related_objects: [O-refund]
+    mutates: write
+    confirmation: user
+    idempotency:
+      key: request_id
+      on_repeat: return-existing
+    inputs:
+      - name: order_id
+        type: string
+        required: true
+      - name: request_id
+        type: string
+        required: true
+      - name: amount
+        type: number
+        required: true
+    preconditions:
+      - O-order.status == paid
+    effects:
+      - Create O-refund linked via REL-order-has-refund.
+      - When cumulative approved refund equals O-order.paid_amount, transition O-order.status to refunded.
+    failure_modes:
+      - condition: Payment gateway is unavailable
+        outcome: Reject the request without creating an approved O-refund or changing O-order.status.
+```
+
+## 4. Rules (`rules.yaml` or `rules/*.yaml`)
+
+Top-level key: `rules` (list of rule items).
+
+Rules capture ALL testable observable constraints: both domain rules and non-domain delivery/interface contracts (`kind: contract`).
+
+Required fields:
+- `id`: `R-<kebab-slug>`
+- `kind`: `invariant | precondition | authorization | policy | derivation | contract`
+- `enforcement`: `runtime-gate | test-verified | both`
+- `statement`: single observable normative sentence containing **exact word `MUST` once and only once**.
+
+Conditionally required fields:
+- When `kind` is a domain kind (`invariant | precondition | authorization | policy | derivation`):
+  - `applies_to`: non-empty list of existing `O-*`, `REL-*`, or `A-*` IDs (required).
+- When `kind: contract`:
+  - `surface`: `ui | cli | api | ops | format | other` (required).
+  - `applies_to`: optional list of existing `O-*`, `REL-*`, or `A-*` IDs (every listed ID MUST exist).
+
+Optional fields:
+- `check`: structured machine-readable check hint (`{ when?, condition, outcome }`)
+
+```yaml
+rules:
+  - id: R-refund-within-paid-amount
+    kind: invariant
+    applies_to: [O-order, O-refund, REL-order-has-refund, A-issue-refund]
+    enforcement: both
+    statement: >-
+      When A-issue-refund is requested, the system MUST reject the request if
+      the sum of existing approved O-refund amounts for the O-order plus
+      input.amount exceeds O-order.paid_amount.
+    check:
+      when: A-issue-refund
+      condition: sum(O-order.REL-order-has-refund.approved.amount) + input.amount > O-order.paid_amount
+      outcome: reject
+
+  - id: R-cli-json-empty-output
+    kind: contract
+    surface: cli
+    enforcement: test-verified
+    statement: >-
+      When the CLI runs with --json and matches zero records, the system MUST
+      print [] to stdout and exit with code 0.
+```

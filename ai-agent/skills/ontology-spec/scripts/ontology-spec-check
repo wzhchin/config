@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Validate docs/ontology/, dry-run proposal deltas, compute impact, and scan test traces."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from _ontology_lib import (  # noqa: E402
+    apply_delta,
+    compute_impact,
+    load_ontology,
+    parse_proposal_delta,
+    scan_trace,
+    validate_ontology,
+)
+
+
+def cmd_impact(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ontology-spec-check impact",
+        description="Compute direct and transitive ontology elements impacted by modifying/removing IDs.",
+    )
+    parser.add_argument("ids", nargs="+", help="One or more ontology IDs (O-*, REL-*, A-*, R-*)")
+    parser.add_argument(
+        "--ontology-dir",
+        default="docs/ontology",
+        help="Path to docs/ontology directory (default: docs/ontology)",
+    )
+    args = parser.parse_args(argv)
+
+    data, load_errors = load_ontology(Path(args.ontology_dir))
+    if load_errors:
+        for err in load_errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+
+    impact, impact_errors = compute_impact(data, args.ids)
+    if impact_errors:
+        for err in impact_errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+
+    print(f"Targets: {', '.join(args.ids)}")
+    direct = sorted(impact["direct"])
+    transitive = sorted(impact["transitive"])
+    print(f"Direct dependents ({len(direct)}): {', '.join(direct) if direct else 'None'}")
+    print(f"Transitive dependents ({len(transitive)}): {', '.join(transitive) if transitive else 'None'}")
+    return 0
+
+
+def cmd_check(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="ontology-spec-check",
+        description="Validate canonical ontology YAML, dry-run proposal deltas, and check test traceability.",
+    )
+    parser.add_argument(
+        "ontology_dir",
+        nargs="?",
+        default="docs/ontology",
+        help="Path to docs/ontology directory (default: docs/ontology)",
+    )
+    parser.add_argument(
+        "--delta",
+        help="Path to proposal.md; apply its ## Ontology delta in memory and validate the merged result",
+    )
+    parser.add_argument(
+        "--trace",
+        help="Path to tests directory; scan for A-* and R-* IDs and fail if any are uncovered",
+    )
+    parser.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        help="Exempt an approved TDD-exception A-* or R-* ID from --trace (repeatable)",
+    )
+    args = parser.parse_args(argv)
+
+    data, errors = load_ontology(Path(args.ontology_dir))
+
+    if args.delta:
+        entries, parse_errors = parse_proposal_delta(Path(args.delta))
+        errors.extend(parse_errors)
+        if not parse_errors:
+            data, apply_errors = apply_delta(data, entries)
+            errors.extend(apply_errors)
+
+    if not errors:
+        errors.extend(validate_ontology(data))
+
+    if errors:
+        for err in errors:
+            print(f"ERROR: {err}", file=sys.stderr)
+        return 1
+
+    counts = {k: len(v) for k, v in data.items()}
+    mode = f"delta dry-run ({args.delta})" if args.delta else "canonical"
+    print(
+        f"OK [{mode}]: {counts['objects']} objects, {counts['relations']} relations, "
+        f"{counts['actions']} actions, {counts['rules']} rules"
+    )
+
+    if args.trace:
+        trace_result, trace_errors = scan_trace(data, Path(args.trace), set(args.ignore))
+        if trace_errors:
+            for err in trace_errors:
+                print(f"ERROR: {err}", file=sys.stderr)
+            return 1
+
+        covered = trace_result["covered"]
+        ignored = trace_result["ignored"]
+        uncovered = trace_result["uncovered"]
+        print(
+            f"TRACE [{args.trace}]: {len(covered)} covered, {len(ignored)} ignored, "
+            f"{len(uncovered)} uncovered (total {trace_result['required_count']} actions+rules)"
+        )
+        if uncovered:
+            for missing_id in uncovered:
+                print(f"UNCOVERED: {missing_id}", file=sys.stderr)
+            return 1
+
+    return 0
+
+
+def main() -> int:
+    if len(sys.argv) >= 2 and sys.argv[1] == "impact":
+        return cmd_impact(sys.argv[2:])
+    return cmd_check(sys.argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
