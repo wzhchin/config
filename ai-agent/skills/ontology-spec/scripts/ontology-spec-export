@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from _ontology_lib import (  # noqa: E402
     apply_delta,
-    load_ontology,
+    load_ontology_with_sources,
     parse_proposal_delta,
     validate_ontology,
 )
@@ -27,9 +27,20 @@ MERMAID_CARD = {
     "n:m": "}o--o{",
 }
 
+MERMAID_STATE_RESERVED = {"state", "note", "end", "direction", "class", "classdef", "style", "as"}
+SAFE_STATE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
 
 def _mermaid_id(raw_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", raw_id)
+
+
+def _mermaid_state_id(raw_state: str) -> tuple[str, bool]:
+    """Return (safe_id, needs_alias) for a Mermaid stateDiagram-v2 state identifier."""
+    if SAFE_STATE_RE.match(raw_state) and raw_state.lower() not in MERMAID_STATE_RESERVED:
+        return raw_state, False
+    safe = "s_" + re.sub(r"[^A-Za-z0-9_]", "_", raw_state)
+    return safe, True
 
 
 def _escape_table(text: str) -> str:
@@ -83,9 +94,23 @@ def render_mermaid_report(data: dict[str, dict[str, dict[str, Any]]]) -> str:
             lines.append("")
             lines.append("```mermaid")
             lines.append("stateDiagram-v2")
-            lines.append(f"    [*] --> {states['initial']}")
+            declared_aliases: set[str] = set()
+            all_state_names = [states["initial"]]
             for tr in states["transitions"]:
-                lines.append(f"    {tr['from']} --> {tr['to']} : {tr['via']}")
+                all_state_names.append(tr["from"])
+                all_state_names.append(tr["to"])
+            for sname in all_state_names:
+                sid, needs_alias = _mermaid_state_id(sname)
+                if needs_alias and sid not in declared_aliases:
+                    declared_aliases.add(sid)
+                    escaped = sname.replace('"', '\\"')
+                    lines.append(f'    state "{escaped}" as {sid}')
+            init_id, _ = _mermaid_state_id(states["initial"])
+            lines.append(f"    [*] --> {init_id}")
+            for tr in states["transitions"]:
+                src_id, _ = _mermaid_state_id(tr["from"])
+                dst_id, _ = _mermaid_state_id(tr["to"])
+                lines.append(f"    {src_id} --> {dst_id} : {tr['via']}")
             lines.append("```")
             lines.append("")
     else:
@@ -161,12 +186,15 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    data, errors = load_ontology(Path(args.ontology_dir))
+    ont_dir = Path(args.ontology_dir)
+    data, sources, errors = load_ontology_with_sources(ont_dir)
     if args.delta:
         entries, parse_errors = parse_proposal_delta(Path(args.delta))
         errors.extend(parse_errors)
         if not parse_errors:
-            data, apply_errors = apply_delta(data, entries)
+            data, apply_errors = apply_delta(
+                data, entries, ontology_dir=ont_dir, sources=sources
+            )
             errors.extend(apply_errors)
 
     if not errors:

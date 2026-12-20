@@ -6,11 +6,20 @@ Canonical ontology files live under `docs/ontology/`. Each category can be store
 
 - Every ID is globally unique across all files in `docs/ontology/`.
 - Use meaningful lowercase kebab-case slugs after the prefix. Never use numeric IDs such as `O1` or `R1`.
+- Keep existing IDs unless an approved change explicitly modifies or removes them.
 - Prefixes:
   - Objects: `O-<kebab-slug>` (regex: `^O-[a-z0-9]+(?:-[a-z0-9]+)*$`)
   - Relations: `REL-<kebab-slug>` (regex: `^REL-[a-z0-9]+(?:-[a-z0-9]+)*$`)
   - Actions: `A-<kebab-slug>` (regex: `^A-[a-z0-9]+(?:-[a-z0-9]+)*$`)
   - Rules: `R-<kebab-slug>` (regex: `^R-[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+## Modeling guardrails
+
+- Strict schema: only documented fields are allowed on objects, relations, actions, rules, and their nested blocks; unknown or misspelled fields fail `ontology-spec-check`.
+- Do not invent fake domain objects for UI widgets, CLI flags, or wire formats; model delivery and interface contracts as `kind: contract` rules with `surface`.
+- Do not put implementation details, database schemas, architecture, task lists, or terminal transcripts into ontology items.
+- Keep `Rule.applies_to` as the single source of truth linking rules to objects, relations, and actions; never duplicate rule lists inside `Action` definitions.
+- Write every rule `statement` as a single observable sentence with exactly one `MUST`. Include any condition that changes the result in the same sentence so the rule stays testable without its change record; split distinct observable outcomes into separate rules.
 
 ## 1. Objects (`objects.yaml` or `objects/*.yaml`)
 
@@ -29,9 +38,10 @@ Optional fields:
 - `states`: lifecycle state machine
   - `field`: name of an `enum` attribute declared in `attributes`
   - `initial`: state value present in that attribute's `values`
-  - `transitions`: non-empty list of `{ from, to, via }`
+  - `transitions`: non-empty list of unique `{ from, to, via }`
     - `from` and `to` MUST be present in the state attribute's `values`.
-    - `via` MUST reference an existing `A-*` whose `target` or `related_objects` includes this `O-*`.
+    - `via` MUST reference an existing write action (`A-*` with `mutates: write`) whose `target` or `related_objects` includes this `O-*`.
+    - Every value declared in `field`'s `values` MUST be reachable from `initial` via `transitions`.
 
 ```yaml
 objects:
@@ -50,7 +60,7 @@ objects:
       - name: status
         type: enum
         required: true
-        values: [created, paid, refunded, closed]
+        values: [created, paid, refunded]
     states:
       field: status
       initial: created
@@ -164,12 +174,13 @@ Required fields:
 Conditionally required fields:
 - When `kind` is a domain kind (`invariant | precondition | authorization | policy | derivation`):
   - `applies_to`: non-empty list of existing `O-*`, `REL-*`, or `A-*` IDs (required).
+  - `surface` MUST NOT be set.
 - When `kind: contract`:
   - `surface`: `ui | cli | api | ops | format | other` (required).
   - `applies_to`: optional list of existing `O-*`, `REL-*`, or `A-*` IDs (every listed ID MUST exist).
 
 Optional fields:
-- `check`: structured machine-readable check hint (`{ when?, condition, outcome }`)
+- `check`: structured machine-readable check hint (`{ when?, condition, outcome }`; `condition` and `outcome` are required non-empty strings, `when` is optional non-empty string).
 
 ```yaml
 rules:

@@ -34,14 +34,17 @@ objects:
       - name: status
         type: enum
         required: true
-        values: [online, maintenance, retired]
+        values: [online, in-maintenance, retired]
     states:
       field: status
       initial: online
       transitions:
         - from: online
-          to: maintenance
+          to: in-maintenance
           via: A-create-work-order
+        - from: in-maintenance
+          to: retired
+          via: A-retire-device
   - id: O-work-order
     name: WorkOrder
     summary: Maintenance ticket for a device.
@@ -74,6 +77,15 @@ actions:
     idempotency:
       key: request_id
       on_repeat: return-existing
+  - id: A-retire-device
+    summary: Permanently retire a device after maintenance.
+    actors: [ops-operator]
+    target: O-device
+    mutates: write
+    confirmation: approval
+    idempotency:
+      key: request_id
+      on_repeat: no-op
 EOF
 
 cat >"$ont/rules.yaml" <<'EOF'
@@ -94,8 +106,10 @@ out=$("$export_script" --format mermaid "$ont")
 assert_contains "$out" 'erDiagram'
 assert_contains "$out" 'O_device ||--o{ O_work_order : "REL-device-has-work-order"'
 assert_contains "$out" 'stateDiagram-v2'
+assert_contains "$out" 'state "in-maintenance" as s_in_maintenance'
 assert_contains "$out" '[*] --> online'
-assert_contains "$out" 'online --> maintenance : A-create-work-order'
+assert_contains "$out" 'online --> s_in_maintenance : A-create-work-order'
+assert_contains "$out" 's_in_maintenance --> retired : A-retire-device'
 assert_contains "$out" '| `A-create-work-order` | write | `O-device` | ops-operator | none | R-retired-device-no-work-order |'
 assert_contains "$out" '| `R-cli-empty-json` | cli | - | test-verified |'
 

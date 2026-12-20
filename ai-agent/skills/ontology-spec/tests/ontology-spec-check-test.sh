@@ -212,13 +212,110 @@ assert_fail_contains "contract rule missing surface" "contract rule must specify
 cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
 sed -i 's/via: A-issue-refund/via: A-list-orders/' "$bad_ont/objects.yaml"
 assert_fail_contains "transition action mismatch" "does not target or relate to 'O-order'" "$check_script" "$bad_ont"
+assert_fail_contains "transition read action forbidden" "must be a write action" "$check_script" "$bad_ont"
 
-# 5. Impact analysis (direct + transitive)
+# 4g. State transition via read action that DOES target the object still fails
+cp "$ont/objects.yaml" "$bad_ont/objects.yaml"
+cat >>"$bad_ont/actions.yaml" <<'EOF'
+  - id: A-read-order
+    summary: Read a single order.
+    target: O-order
+    mutates: read
+EOF
+sed -i 's/via: A-issue-refund/via: A-read-order/' "$bad_ont/objects.yaml"
+assert_fail_contains "transition via read action" "must be a write action" "$check_script" "$bad_ont"
+
+# 4h. Unreachable state fails
+cp "$ont/actions.yaml" "$bad_ont/actions.yaml"
+cp "$ont/objects.yaml" "$bad_ont/objects.yaml"
+sed -i 's/values: \[created, paid, refunded\]/values: [created, paid, refunded, closed]/' "$bad_ont/objects.yaml"
+assert_fail_contains "unreachable state" "unreachable state(s) from initial 'created': closed" "$check_script" "$bad_ont"
+
+# 4i. Duplicate state transition fails
+cp "$ont/objects.yaml" "$bad_ont/objects.yaml"
+cat >"$bad_ont/objects.yaml" <<'EOF'
+objects:
+  - id: O-order
+    name: Order
+    summary: Customer purchase order.
+    identity: order_id
+    attributes:
+      - name: order_id
+        type: string
+        required: true
+      - name: status
+        type: enum
+        required: true
+        values: [created, paid]
+    states:
+      field: status
+      initial: created
+      transitions:
+        - from: created
+          to: paid
+          via: A-pay-order
+        - from: created
+          to: paid
+          via: A-pay-order
+  - id: O-refund
+    name: Refund
+    summary: Refund issued against an order.
+    identity: refund_id
+    attributes:
+      - name: refund_id
+        type: string
+        required: true
+EOF
+assert_fail_contains "duplicate state transition" "duplicate state transition" "$check_script" "$bad_ont"
+
+# 4j. Unknown / misspelled fields are rejected (strict schema)
+cp "$ont/objects.yaml" "$bad_ont/objects.yaml"
+cp "$ont/actions.yaml" "$bad_ont/actions.yaml"
+cat >>"$bad_ont/actions.yaml" <<'EOF'
+  - id: A-typo-action
+    summary: Action with misspelled optional field.
+    mutates: read
+    failure_mode: []
+EOF
+assert_fail_contains "unknown field on action" "unexpected field(s) ['failure_mode']" "$check_script" "$bad_ont"
+
+# 4k. Domain rule with surface or invalid check fails
+cp "$ont/actions.yaml" "$bad_ont/actions.yaml"
+cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
+cat >>"$bad_ont/rules.yaml" <<'EOF'
+  - id: R-bad-domain-surface
+    kind: invariant
+    surface: api
+    applies_to: [O-order]
+    enforcement: both
+    statement: O-order MUST keep status valid.
+EOF
+assert_fail_contains "surface on domain rule" "'surface' is only allowed on 'contract' rules" "$check_script" "$bad_ont"
+
+cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
+cat >>"$bad_ont/rules.yaml" <<'EOF'
+  - id: R-bad-check
+    kind: invariant
+    applies_to: [O-order]
+    enforcement: both
+    statement: O-order MUST keep paid_amount non-negative.
+    check:
+      condition: O-order.paid_amount < 0
+EOF
+assert_fail_contains "rule check missing outcome" "check.outcome must be a non-empty string" "$check_script" "$bad_ont"
+
+# 5. Impact analysis (direct + transitive without state-machine explosion)
 impact_out=$("$check_script" impact O-refund --ontology-dir "$ont")
 printf '%s' "$impact_out" | grep -Fq 'Direct dependents (3): A-issue-refund, R-refund-within-paid-amount, REL-order-has-refund' \
   || fail "unexpected direct dependents: $impact_out"
-printf '%s' "$impact_out" | grep -Fq 'Transitive dependents (2): A-pay-order, O-order' \
-  || fail "unexpected transitive dependents: $impact_out"
+printf '%s' "$impact_out" | grep -Fq 'Transitive dependents (1): O-order' \
+  || fail "unexpected transitive dependents (should not pull unrelated A-pay-order): $impact_out"
+
+impact_act=$("$check_script" impact A-issue-refund --ontology-dir "$ont")
+printf '%s' "$impact_act" | grep -Fq 'Direct dependents (2): O-order, R-refund-within-paid-amount' \
+  || fail "unexpected action direct dependents: $impact_act"
+printf '%s' "$impact_act" | grep -Fq 'Transitive dependents (0): None' \
+  || fail "unexpected action transitive dependents: $impact_act"
 
 assert_fail_contains "impact unknown ID" "Unknown ontology ID" "$check_script" impact O-nonexistent --ontology-dir "$ont"
 
@@ -339,33 +436,93 @@ After: None
 EOF
 assert_fail_contains "delta remove dangling ref" "must reference an existing object" "$check_script" "$ont" --delta "$bad_remove"
 
-# 7. Traceability scanning (--trace and --ignore and --delta + --trace)
+# 6e. Markdown heading inside YAML fenced block does not truncate delta parsing
+fenced_heading="$test_root/proposal-fenced-heading.md"
+cat >"$fenced_heading" <<'EOF'
+# Change: heading-in-yaml
+
+## Ontology delta
+
+### R-markdown-heading-safe
+Operation: add
+Target file: `docs/ontology/rules.yaml`
+Before: None
+After:
+```yaml
+id: R-markdown-heading-safe
+kind: contract
+surface: format
+enforcement: test-verified
+statement: >-
+  When formatting Markdown headings like
+  ## Not a section break
+  the parser MUST preserve the block intact.
+```
+
+## Impact analysis
+None.
+EOF
+assert_ok "fenced yaml containing ## heading parses cleanly" "$check_script" "$ont" --delta "$fenced_heading"
+
+# 6f. Wrong Target file category fails
+wrong_target="$test_root/proposal-wrong-target.md"
+sed 's|docs/ontology/rules.yaml|docs/ontology/objects.yaml|' "$fenced_heading" >"$wrong_target"
+assert_fail_contains "wrong target file category" "does not match category 'rules'" "$check_script" "$ont" --delta "$wrong_target"
+
+# 6g. --verify-merged fails before merge and passes after merge
+assert_fail_contains "verify-merged before merge fails" "expected item to exist in canonical" \
+  "$check_script" "$ont" --verify-merged "$proposal"
+
+# 7. Traceability scanning (--trace dir/glob/repeatable, --strict-trace, --ignore, and --delta + --trace)
 tests_dir="$test_root/sample-tests"
 mkdir -p "$tests_dir"
+# README.md should NOT count as test coverage
+cat >"$tests_dir/README.md" <<'EOF'
+This doc mentions A-list-orders and R-cli-json-empty-output.
+EOF
 cat >"$tests_dir/test_refund.py" <<'EOF'
 # Covers A-pay-order, A-issue-refund, R-refund-within-paid-amount
 def test_refund():
     pass
 EOF
 
-assert_fail_contains "trace reports uncovered IDs" "UNCOVERED: A-list-orders" \
+assert_fail_contains "trace ignores markdown README and reports uncovered IDs" "UNCOVERED: A-list-orders" \
   "$check_script" "$ont" --trace "$tests_dir"
 
 assert_ok "trace passes with --ignore for exempted IDs" \
   "$check_script" "$ont" --trace "$tests_dir" --ignore A-list-orders --ignore R-cli-json-empty-output
 
-cat >"$tests_dir/test_cli.py" <<'EOF'
-# Covers A-list-orders and R-cli-json-empty-output
-def test_cli_json():
-    pass
+# Colocated test glob (e.g. Go/TS style) combined with tests dir via repeatable --trace
+src_dir="$test_root/src/orders"
+mkdir -p "$src_dir"
+cat >"$src_dir/orders.go" <<'EOF'
+// Implementation mentions A-list-orders and R-cli-json-empty-output, should NOT be scanned by *_test.go glob
+package orders
+EOF
+assert_fail_contains "unmatched glob fails cleanly" "Trace pattern matched no files" \
+  "$check_script" "$ont" --trace "$tests_dir" --trace "$test_root/src/**/*_test.go"
+
+cat >"$src_dir/placeholder_test.go" <<'EOF'
+package orders
+EOF
+assert_fail_contains "glob skips non-test source files" "UNCOVERED: A-list-orders" \
+  "$check_script" "$ont" --trace "$tests_dir" --trace "$test_root/src/**/*_test.go"
+
+cat >"$src_dir/orders_test.go" <<'EOF'
+// Covers A-list-orders and R-cli-json-empty-output
+// Also references stale R-old-deleted-rule
+package orders
 EOF
 
-assert_ok "trace passes when all A-* and R-* are covered" \
-  "$check_script" "$ont" --trace "$tests_dir"
+assert_ok "repeatable --trace with glob passes and warns on unknown ID" \
+  "$check_script" "$ont" --trace "$tests_dir" --trace "$test_root/src/**/*_test.go"
+
+assert_fail_contains "strict-trace fails on unknown/orphan ID" "UNKNOWN_TRACE_ID: R-old-deleted-rule" \
+  "$check_script" "$ont" --trace "$tests_dir" --trace "$test_root/src/**/*_test.go" --strict-trace
 
 # Combined --delta + --trace catches newly added uncovered rule R-refund-positive-amount
 assert_fail_contains "delta+trace catches new uncovered rule" "UNCOVERED: R-refund-positive-amount" \
-  "$check_script" "$ont" --delta "$proposal" --trace "$tests_dir"
+  "$check_script" "$ont" --delta "$proposal" --trace "$tests_dir" --trace "$test_root/src/**/*_test.go"
 
 # Unknown --ignore ID fails cleanly
 assert_fail_contains "unknown ignore ID fails" "unknown action/rule ID" \
