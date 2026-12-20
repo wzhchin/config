@@ -295,4 +295,46 @@ EOF
 noop_out=$("$apply_script" "$noop_prop" --ontology-dir "$ont")
 printf '%s' "$noop_out" | grep -Fq 'NOOP:' || fail "expected NOOP output, got: $noop_out"
 
+# 7. Adding a new object emits explicit NOTICE on both dry-run and apply
+if printf '%s' "$apply_out" | grep -Fq 'NOTICE: creating new object'; then
+  fail "unexpected new-object notice for non-object delta: $apply_out"
+fi
+
+new_obj_prop="$test_root/proposal-add-object.md"
+cat >"$new_obj_prop" <<'EOF'
+# Change: add-shipment-object
+
+Status: approved
+
+## Ontology delta
+
+### O-shipment
+Operation: add
+Target file: `docs/ontology/objects.yaml`
+Stories: US1
+Acceptance scenarios: US1/S1
+Before: None
+After:
+```yaml
+id: O-shipment
+name: Shipment
+summary: Physical delivery package for an order.
+identity: shipment_id
+attributes:
+  - name: shipment_id
+    type: string
+    required: true
+```
+EOF
+
+new_obj_dry=$("$apply_script" "$new_obj_prop" --ontology-dir "$ont" --dry-run)
+printf '%s' "$new_obj_dry" | grep -Fq "NOTICE: creating new object O-shipment (Shipment) -> $ont/objects.yaml: Physical delivery package for an order." \
+  || fail "missing new-object notice on dry-run: $new_obj_dry"
+
+new_obj_applied=$("$apply_script" "$new_obj_prop" --ontology-dir "$ont")
+printf '%s' "$new_obj_applied" | grep -Fq "NOTICE: creating new object O-shipment (Shipment) -> $ont/objects.yaml: Physical delivery package for an order." \
+  || fail "missing new-object notice on apply: $new_obj_applied"
+assert_ok "canonical check passes after adding new object" "$check_script" "$ont"
+assert_ok "verify-merged passes after adding new object" "$check_script" "$ont" --verify-merged "$new_obj_prop"
+
 printf 'PASS: ontology-spec-apply\n'

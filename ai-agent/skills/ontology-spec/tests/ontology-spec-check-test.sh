@@ -473,6 +473,89 @@ assert_fail_contains "wrong target file category" "does not match category 'rule
 assert_fail_contains "verify-merged before merge fails" "expected item to exist in canonical" \
   "$check_script" "$ont" --verify-merged "$proposal"
 
+# 6h. Delta creating a new object emits explicit NOTICE; non-object delta or object modify does not
+new_obj_proposal="$test_root/proposal-new-object.md"
+cat >"$new_obj_proposal" <<'EOF'
+# Change: add-invoice-object
+
+Status: draft
+
+## Ontology delta
+
+### O-invoice
+Operation: add
+Target file: `docs/ontology/objects.yaml`
+Stories: US1
+Acceptance scenarios: US1/S1
+Before: None
+After:
+```yaml
+id: O-invoice
+name: Invoice
+summary: Billing document issued for a paid order.
+identity: invoice_id
+attributes:
+  - name: invoice_id
+    type: string
+    required: true
+```
+EOF
+
+new_obj_out=$("$check_script" "$ont" --delta "$new_obj_proposal")
+printf '%s' "$new_obj_out" | grep -Fq 'NOTICE: creating new object O-invoice (Invoice) -> docs/ontology/objects.yaml: Billing document issued for a paid order.' \
+  || fail "expected explicit new-object notice, got: $new_obj_out"
+
+rule_only_out=$("$check_script" "$ont" --delta "$proposal")
+if printf '%s' "$rule_only_out" | grep -Fq 'NOTICE: creating new object'; then
+  fail "unexpected new-object notice for rule-only delta: $rule_only_out"
+fi
+
+mod_obj_proposal="$test_root/proposal-mod-object.md"
+cat >"$mod_obj_proposal" <<'EOF'
+# Change: update-refund-summary
+
+Status: draft
+
+## Ontology delta
+
+### O-refund
+Operation: modify
+Target file: `docs/ontology/objects.yaml`
+Before:
+```yaml
+id: O-refund
+name: Refund
+summary: Refund issued against an order.
+identity: refund_id
+attributes:
+  - name: refund_id
+    type: string
+    required: true
+  - name: amount
+    type: number
+    required: true
+```
+After:
+```yaml
+id: O-refund
+name: Refund
+summary: Approved or pending refund issued against an order.
+identity: refund_id
+attributes:
+  - name: refund_id
+    type: string
+    required: true
+  - name: amount
+    type: number
+    required: true
+```
+EOF
+
+mod_obj_out=$("$check_script" "$ont" --delta "$mod_obj_proposal")
+if printf '%s' "$mod_obj_out" | grep -Fq 'NOTICE: creating new object'; then
+  fail "unexpected new-object notice when modifying existing object: $mod_obj_out"
+fi
+
 # 7. Traceability scanning (--trace dir/glob/repeatable, --strict-trace, --ignore, and --delta + --trace)
 tests_dir="$test_root/sample-tests"
 mkdir -p "$tests_dir"

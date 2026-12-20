@@ -915,6 +915,36 @@ def _edit_ontology_yaml_text(
     return result
 
 
+def list_new_objects(entries: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Return metadata for parsed delta entries that create a new O-* object."""
+    new_objs: list[dict[str, str]] = []
+    for entry in entries:
+        if entry.get("category") == "objects" and entry.get("operation") == "add":
+            after = entry.get("after")
+            name = after.get("name", "") if isinstance(after, dict) else ""
+            summary = after.get("summary", "") if isinstance(after, dict) else ""
+            new_objs.append(
+                {
+                    "id": str(entry["id"]),
+                    "name": str(name).strip() if isinstance(name, str) else "",
+                    "summary": str(summary).strip() if isinstance(summary, str) else "",
+                    "target_file": str(entry.get("target_file") or "").strip(),
+                }
+            )
+    return new_objs
+
+
+def format_new_object_notice(
+    obj: dict[str, str], target_override: str | None = None
+) -> str:
+    """Format an explicit user-facing notice line for a newly created O-* object."""
+    name_part = f" ({obj['name']})" if obj.get("name") else ""
+    target = target_override if target_override is not None else obj.get("target_file", "")
+    target_part = f" -> {target}" if target else ""
+    summary_part = f": {obj['summary']}" if obj.get("summary") else ""
+    return f"NOTICE: creating new object {obj['id']}{name_part}{target_part}{summary_part}"
+
+
 def apply_delta_to_files(
     ontology_dir: Path,
     proposal_path: Path,
@@ -922,7 +952,7 @@ def apply_delta_to_files(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Validate and atomically apply a proposal's ## Ontology delta to docs/ontology/ files.
 
-    Returns (file_actions, errors) where file_actions lists {path, created, operations}.
+    Returns (file_actions, errors) where file_actions lists {path, created, operations, new_objects}.
     """
     data, sources, load_errors = load_ontology_with_sources(ontology_dir)
     if load_errors:
@@ -1005,6 +1035,7 @@ def apply_delta_to_files(
                 "path": str(path),
                 "created": not existed,
                 "operations": [f"{e['operation']}:{e['id']}" for e in file_entries],
+                "new_objects": list_new_objects(file_entries),
             }
         )
 

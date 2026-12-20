@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from _ontology_lib import (  # noqa: E402
     apply_delta,
     compute_impact,
+    format_new_object_notice,
+    list_new_objects,
     load_ontology,
     load_ontology_with_sources,
     parse_proposal_delta,
@@ -101,6 +103,7 @@ def cmd_check(argv: list[str]) -> int:
 
     ont_dir = Path(args.ontology_dir)
     data, sources, errors = load_ontology_with_sources(ont_dir)
+    new_objects: list[dict[str, str]] = []
 
     if args.delta:
         entries, parse_errors = parse_proposal_delta(Path(args.delta))
@@ -110,6 +113,7 @@ def cmd_check(argv: list[str]) -> int:
                 data, entries, ontology_dir=ont_dir, sources=sources
             )
             errors.extend(apply_errors)
+            new_objects = list_new_objects(entries)
     elif args.verify_merged:
         entries, parse_errors = parse_proposal_delta(Path(args.verify_merged))
         errors.extend(parse_errors)
@@ -137,6 +141,8 @@ def cmd_check(argv: list[str]) -> int:
         f"OK [{mode}]: {counts['objects']} objects, {counts['relations']} relations, "
         f"{counts['actions']} actions, {counts['rules']} rules"
     )
+    for obj in new_objects:
+        print(format_new_object_notice(obj))
 
     if args.trace:
         trace_result, trace_errors = scan_trace(data, args.trace, set(args.ignore))

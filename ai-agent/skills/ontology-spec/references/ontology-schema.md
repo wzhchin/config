@@ -16,19 +16,22 @@ Canonical ontology files live under `docs/ontology/`. Each category can be store
 ## Modeling guardrails
 
 - Strict schema: only documented fields are allowed on objects, relations, actions, rules, and their nested blocks; unknown or misspelled fields fail `ontology-spec-check`.
-- Do not invent fake domain objects for UI widgets, CLI flags, or wire formats; model delivery and interface contracts as `kind: contract` rules with `surface`.
+- **Model both domain and interaction concepts**: For interactive features—especially pages or views with multiple related/coordinated parts (e.g., linked panels, filter/list/detail regions, workspace/editor views, shared selections, drafts, or multi-step flows)—designing ontology elements (`O-*`, `REL-*`, `A-*`, `R-*`) to capture those interaction parts, their cross-region relationships, states, user actions, and synchronization rules is recommended. Do not invent fake objects for stateless styling atoms, CLI flags, or wire formats; model pure delivery and interface contracts as `kind: contract` rules with `surface`.
+- Whenever creating a new `O-*` object, you MUST explicitly notify the user (ID, `name`, `summary`, target file, and why an existing object or `contract` rule does not suffice); never introduce a new `O-*` silently.
 - Do not put implementation details, database schemas, architecture, task lists, or terminal transcripts into ontology items.
 - Keep `Rule.applies_to` as the single source of truth linking rules to objects, relations, and actions; never duplicate rule lists inside `Action` definitions.
 - Write every rule `statement` as a single observable sentence with exactly one `MUST`. Include any condition that changes the result in the same sentence so the rule stays testable without its change record; split distinct observable outcomes into separate rules.
 
 ## 1. Objects (`objects.yaml` or `objects/*.yaml`)
 
+> **Explicit notice required**: Creating any new `O-*` expands the ontology model. You MUST explicitly call out every new `O-*` (ID, `name`, `summary`, target file, and justification) to the user before requesting approval and again when reporting the merge into `docs/ontology/`.
+
 Top-level key: `objects` (list of object items).
 
 Required fields:
 - `id`: `O-<kebab-slug>`
 - `name`: human-readable name (non-empty string)
-- `summary`: one-sentence domain definition (non-empty string)
+- `summary`: one-sentence domain or interaction definition (non-empty string)
 - `identity`: primary identifier attribute name (non-empty string; must exist in `attributes`)
 - `attributes`: non-empty list of `{ name, type, required, values?, constraints?, summary? }`
   - Allowed `type`: `string | number | integer | boolean | datetime | enum | object | list`
@@ -102,7 +105,7 @@ relations:
 
 Top-level key: `actions` (list of action items).
 
-Actions represent public domain operations or executable entry points (use cases, API endpoints, CLI commands, Agent tools), not internal helper functions. Do NOT add a `rules` list to actions; rules link to actions via `Rule.applies_to`.
+Actions represent public domain or user-interaction operations and executable entry points (use cases, UI interactions, API endpoints, CLI commands, Agent tools), not internal helper functions. Do NOT add a `rules` list to actions; rules link to actions via `Rule.applies_to`.
 
 Required fields:
 - `id`: `A-<kebab-slug>`

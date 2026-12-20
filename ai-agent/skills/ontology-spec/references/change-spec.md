@@ -23,9 +23,10 @@ Use this guide for **Standard changes** when drafting, updating, or reviewing `d
 - **Impact analysis**: When modifying or removing existing ontology elements, run `scripts/ontology-spec-check impact <ID...>` and record every affected downstream `O-*`, `REL-*`, `A-*`, `R-*`, and existing test under `## Impact analysis`. Note: state-transition `via` links mark the owning `O-*` as impacted without transitively pulling unrelated actions on that object.
 - **User stories & scenarios**: Write at least one P1 user story (`US1`), independently implementable, testable, and demonstrable, with at least one concrete Given-When-Then acceptance scenario (`US1/S1`) listing targeted `A-*` / `R-*` IDs.
 - **Ontology delta**:
+  - **Interaction modeling**: For interactive UI changes—such as a page with multiple related or synchronized regions (e.g., filter bar + list + detail pane, canvas + inspector, or multi-step views sharing state)—modeling those interaction parts as `O-*`, their cross-region links as `REL-*`, user operations as `A-*`, and coordination/behavior constraints as `R-*` is recommended (still explicitly notifying the user for every new `O-*`).
   - Link every delta entry to `US1/S1` and include `### <ID>`, `Operation` (`add`, `modify`, or `remove`), `Target file`, `Stories`, `Acceptance scenarios`, `Before`, and `After`.
   - `Target file` MUST match the item's category (`docs/ontology/<category>.yaml` or `docs/ontology/<category>/<name>.yaml`) and, for `modify`/`remove`, match the existing canonical file; `scripts/ontology-spec-apply` uses it directly.
-  - `add`: `Before: None`; `After:` full item YAML in a fenced `yaml` block.
+  - `add`: `Before: None`; `After:` full item YAML in a fenced `yaml` block. **When adding any new `O-*` object**, you MUST explicitly notify the user (ID, `name`, `summary`, target file, and why an existing object or `contract` rule does not suffice)—never bury a new `O-*` inside a proposal without an explicit callout.
   - `modify`: `Before:` exact current full item YAML (enables concurrent drift detection); `After:` exact final full item YAML.
   - `remove`: `Before:` exact current full item YAML; `After: None`. Verify the observable post-removal outcome via acceptance scenarios; represent any lasting replacement behavior with a separate `add` or `modify` entry.
   - Pure refactor: set `## Ontology delta` to `None` and list existing `A-*` / `R-*` IDs or observable invariants under `## Preservation checks`. Do not invent an ontology change.
@@ -39,9 +40,9 @@ Use this guide for **Standard changes** when drafting, updating, or reviewing `d
 ## 3. Validate, commit start, and obtain approval
 
 1. Replace all instructional placeholders before requesting approval (verification evidence may remain `Pending`).
-2. Run `scripts/ontology-spec-check --delta <proposal.md>` to verify syntax, `Before` baselines, schema, state machines, and referential integrity. Optionally run `scripts/ontology-spec-export --format mermaid --delta <proposal.md>` to preview diagrams.
+2. Run `scripts/ontology-spec-check --delta <proposal.md>` to verify syntax, `Before` baselines, schema, state machines, and referential integrity (it also emits an explicit `NOTICE` for every newly added `O-*`). Optionally run `scripts/ontology-spec-export --format mermaid --delta <proposal.md>` to preview diagrams.
 3. Draft the proposal in chat or at `docs/changes/now/<yyyy-mm-dd>-<change-slug>/proposal.md` with `Status: draft`. As soon as `proposal.md` is first created on disk (draft or approved), run `scripts/ontology-spec-commit start <slug>` before implementation.
-4. Obtain explicit approval for the complete scope (never treat silence, partial agreement, or section approval as full approval). Do not implement while any `[NEEDS CLARIFICATION: ...]` remains.
+4. Obtain explicit approval for the complete scope (never treat silence, partial agreement, or section approval as full approval). If the proposal creates any new `O-*` object(s), explicitly highlight every new `O-*` (ID, `name`, `summary`, target file, and justification) in the approval request so the user confirms each new object directly. Do not implement while any `[NEEDS CLARIFICATION: ...]` remains.
 5. After approval, set `Status: approved` without overwriting other active changes, and create approved `docs/constitution.md` only when missing. Commit approval updates via `scripts/ontology-spec-commit snapshot <slug> <description>`.
 
 ## Proposal template

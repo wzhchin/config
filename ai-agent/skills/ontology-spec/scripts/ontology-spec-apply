@@ -11,7 +11,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
-from _ontology_lib import apply_delta_to_files  # noqa: E402
+from _ontology_lib import apply_delta_to_files, format_new_object_notice  # noqa: E402
 
 
 def main() -> int:
@@ -54,6 +54,8 @@ def main() -> int:
         tag = "create" if act["created"] else "update"
         ops = ", ".join(act["operations"])
         print(f"{verb} [{tag}] {act['path']}: {ops}")
+        for obj in act.get("new_objects", []):
+            print(format_new_object_notice(obj, target_override=act["path"]))
     return 0
 
 
