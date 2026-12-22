@@ -136,6 +136,7 @@ cat >"$proposal" <<'EOF'
 
 ### A-close-work-order
 Operation: add
+Target file: `docs/ontology/actions/maintenance.yaml`
 Before: None
 After:
 ```yaml

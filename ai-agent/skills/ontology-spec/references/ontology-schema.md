@@ -16,8 +16,8 @@ Canonical ontology files live under `docs/ontology/` and are organized strictly 
 ## Modeling guardrails
 
 - Strict schema: only documented fields are allowed on objects, relations, actions, rules, and their nested blocks; unknown or misspelled fields fail `ontology-spec-check`.
-- **Model both domain and interaction concepts**: For interactive features—especially pages or views with multiple related/coordinated parts (e.g., linked panels, filter/list/detail regions, workspace/editor views, shared selections, drafts, or multi-step flows)—designing ontology elements (`O-*`, `REL-*`, `A-*`, `R-*`) to capture those interaction parts, their cross-region relationships, states, user actions, and synchronization rules is recommended. Do not invent fake objects for stateless styling atoms, CLI flags, or wire formats; model pure delivery and interface contracts as `kind: contract` rules with `surface`, attached via `applies_to` to existing `O-*`, `REL-*`, or `A-*` elements.
-- Whenever creating a new `O-*` object, you MUST explicitly notify the user (ID, `name`, `summary`, target file, and why an existing object or `contract` rule does not suffice); never introduce a new `O-*` silently.
+- **Model both domain and interaction concepts**: Every `REL-*`, `A-*`, and `R-*` ultimately anchors to an `O-*` object, so a brand-new project must define at least one core `O-*` before adding actions or rules. For interactive features—especially pages or views with multiple related/coordinated parts (e.g., linked panels, filter/list/detail regions, workspace/editor views, shared selections, drafts, or multi-step flows)—designing ontology elements (`O-*`, `REL-*`, `A-*`, `R-*`) to capture those interaction parts, their cross-region relationships, states, user actions, and synchronization rules is recommended. Once objects exist, do not invent extra fake objects for stateless styling atoms, CLI flags, or wire formats; model pure delivery and interface contracts as `kind: contract` rules with `surface`, attached via `applies_to` to existing `O-*`, `REL-*`, or `A-*` elements.
+- Whenever creating a new `O-*` object, you MUST explicitly notify the user (ID, `name`, `summary`, target file, and why an existing object (with `contract` rules if applicable) does not suffice); never introduce a new `O-*` silently.
 - Do not put implementation details, database schemas, architecture, task lists, or terminal transcripts into ontology items.
 - Keep `Rule.applies_to` as the single source of truth linking rules to objects, relations, and actions; never duplicate rule lists inside `Action` definitions.
 - Write every rule `statement` as a single observable sentence with exactly one `MUST`. Include any condition that changes the result in the same sentence so the rule stays testable without its change record; split distinct observable outcomes into separate rules.
@@ -124,7 +124,7 @@ Conditionally required fields:
 
 Optional fields:
 - `related_objects`: list of existing `O-*`
-- `inputs`: list of `{ name, type, required, summary? }` (same allowed `type` enum as Object attributes)
+- `inputs`: list of `{ name, type, required, values?, summary? }` (same allowed `type` enum and `enum` `values` requirement as Object attributes)
 - `preconditions`: list of non-empty strings
 - `effects`: list of non-empty strings
 - `failure_modes`: list of `{ condition, outcome }`

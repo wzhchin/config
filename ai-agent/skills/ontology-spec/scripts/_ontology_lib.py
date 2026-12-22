@@ -68,7 +68,7 @@ ACTION_ALLOWED_KEYS = {
     "failure_modes",
 }
 IDEMPOTENCY_ALLOWED_KEYS = {"key", "on_repeat"}
-INPUT_ALLOWED_KEYS = {"name", "type", "required", "summary"}
+INPUT_ALLOWED_KEYS = {"name", "type", "required", "values", "summary"}
 FAILURE_MODE_ALLOWED_KEYS = {"condition", "outcome"}
 RULE_ALLOWED_KEYS = {"id", "kind", "enforcement", "statement", "applies_to", "surface", "check"}
 RULE_CHECK_ALLOWED_KEYS = {"when", "condition", "outcome"}
@@ -515,6 +515,8 @@ def parse_proposal_delta(proposal_path: Path) -> tuple[list[dict[str, Any]], lis
             errors.append(
                 f"{proposal_path}: Delta {entry_id}: 'Operation:' must be add, modify, or remove (got {operation!r})"
             )
+        if not _is_non_empty_str(target_file):
+            errors.append(f"{proposal_path}: Delta {entry_id}: 'Target file:' is required")
         if not before_set:
             errors.append(f"{proposal_path}: Delta {entry_id}: missing 'Before:'")
         if not after_set:
@@ -1041,9 +1043,16 @@ def apply_delta_to_files(
     created_dirs: list[Path] = []
     try:
         for path, content in rendered.items():
-            if not path.parent.exists():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                created_dirs.append(path.parent)
+            missing_dirs: list[Path] = []
+            cur = path.parent
+            while not cur.exists():
+                missing_dirs.append(cur)
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
+            for d in reversed(missing_dirs):
+                d.mkdir()
+                created_dirs.append(d)
             path.write_text(content, encoding="utf-8")
 
         reloaded, _, reload_errors = load_ontology_with_sources(ontology_dir)
@@ -1392,10 +1401,21 @@ def validate_ontology(data: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
                         errors.append(f"{act_id}: duplicate input '{iname}'")
                     else:
                         seen_inputs.add(iname)
-                    if inp.get("type") not in ALLOWED_ATTR_TYPES:
-                        errors.append(f"{act_id}: inputs[{idx}] invalid type {inp.get('type')!r}")
+                    itype = inp.get("type")
+                    if itype not in ALLOWED_ATTR_TYPES:
+                        errors.append(f"{act_id}: inputs[{idx}] invalid type {itype!r}")
                     if not isinstance(inp.get("required"), bool):
                         errors.append(f"{act_id}: inputs[{idx}] 'required' must be a boolean")
+                    if itype == "enum":
+                        vals = inp.get("values")
+                        if not isinstance(vals, list) or not vals or not all(_is_non_empty_str(v) for v in vals):
+                            errors.append(
+                                f"{act_id}: inputs[{idx}] enum input must have a non-empty string list 'values'"
+                            )
+                    elif "values" in inp:
+                        errors.append(
+                            f"{act_id}: inputs[{idx}] 'values' is only allowed when type is 'enum'"
+                        )
                     if "summary" in inp and not _is_non_empty_str(inp.get("summary")):
                         errors.append(f"{act_id}: inputs[{idx}] 'summary' must be a non-empty string")
 

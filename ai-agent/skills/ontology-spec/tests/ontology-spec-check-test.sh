@@ -114,6 +114,11 @@ actions:
     summary: List matching orders.
     target: O-order
     mutates: read
+    inputs:
+      - name: format
+        type: enum
+        required: false
+        values: [json, text]
 EOF
 
 cat >"$ont/rules/billing.yaml" <<'EOF'
@@ -346,6 +351,33 @@ assert_fail_contains "unknown field on action" "unexpected field(s) ['failure_mo
 
 # 4k. Domain rule with surface or invalid check fails
 cp "$ont/actions/commerce.yaml" "$bad_ont/actions/commerce.yaml"
+cat >>"$bad_ont/actions/commerce.yaml" <<'EOF'
+  - id: A-enum-input-no-values
+    summary: Enum input missing values.
+    target: O-order
+    mutates: read
+    inputs:
+      - name: format
+        type: enum
+        required: false
+EOF
+assert_fail_contains "enum input missing values" "enum input must have a non-empty string list 'values'" "$check_script" "$bad_ont"
+
+cp "$ont/actions/commerce.yaml" "$bad_ont/actions/commerce.yaml"
+cat >>"$bad_ont/actions/commerce.yaml" <<'EOF'
+  - id: A-string-input-with-values
+    summary: Non-enum input specifying values.
+    target: O-order
+    mutates: read
+    inputs:
+      - name: query
+        type: string
+        required: false
+        values: [a, b]
+EOF
+assert_fail_contains "non-enum input with values" "'values' is only allowed when type is 'enum'" "$check_script" "$bad_ont"
+
+cp "$ont/actions/commerce.yaml" "$bad_ont/actions/commerce.yaml"
 cp "$ont/rules/billing.yaml" "$bad_ont/rules/billing.yaml"
 cat >>"$bad_ont/rules/billing.yaml" <<'EOF'
   - id: R-bad-domain-surface
@@ -485,6 +517,7 @@ cat >"$bad_remove" <<'EOF'
 
 ### O-refund
 Operation: remove
+Target file: `docs/ontology/objects/commerce.yaml`
 Before:
 ```yaml
 id: O-refund
@@ -540,6 +573,10 @@ assert_fail_contains "wrong target file category" "does not match category 'rule
 single_target="$test_root/proposal-single-target.md"
 sed 's|docs/ontology/rules/billing.yaml|docs/ontology/rules.yaml|' "$fenced_heading" >"$single_target"
 assert_fail_contains "single-file target rejected" "expected rules/<name>.yaml" "$check_script" "$ont" --delta "$single_target"
+
+missing_target="$test_root/proposal-missing-target.md"
+grep -v '^Target file:' "$fenced_heading" >"$missing_target"
+assert_fail_contains "missing target file rejected by delta" "'Target file:' is required" "$check_script" "$ont" --delta "$missing_target"
 
 # 6g. --verify-merged fails before merge and passes after merge
 assert_fail_contains "verify-merged before merge fails" "expected item to exist in canonical" \
