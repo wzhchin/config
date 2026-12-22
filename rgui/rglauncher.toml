@@ -1,5 +1,8 @@
-[db]
-db_path = "/home/chin/.cache/rglauncher/store.db"
+[store]
+dir_path = "/home/chin/.cache/rglauncher"
+store_db_file = "store.db"
+clip_db_file = "clip.db"
+clip_asset_dir = "clip-data"
 
 [dict]
 dir_path = "/home/chin/files/others/"
@@ -13,3 +16,15 @@ icon_paths = [
 [ui]
 icon_config = "icon-config.toml"
 transparent = true
+
+# Chat pane. Fill base_url and at least one model, then restart rglauncher.
+# Empty api_key falls back to RGLAUNCHER_AI_API_KEY, then OPENAI_API_KEY.
+[ai]
+timeout_secs = 120
+
+[[ai.sources]]
+name = "GLM"
+base_url = "https://open.bigmodel.cn/api/coding/paas/v4"
+api_key = "pass GLM_API_KEY"
+models = ["glm-5.3-flash"]
+system_prompt = "You are a helpful assistant."
