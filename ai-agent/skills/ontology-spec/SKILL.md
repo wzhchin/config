@@ -25,10 +25,10 @@ Keep all project documents under `docs/` (create files only when needed; never c
 docs/
 ├── constitution.md              # Optional durable project-wide constraints
 ├── ontology/                    # Single canonical source of truth (verified only)
-│   ├── objects.yaml             # O-*    (or objects/<domain>.yaml when large)
-│   ├── relations.yaml           # REL-*  (or relations/<domain>.yaml when large)
-│   ├── actions.yaml             # A-*    (or actions/<domain>.yaml when large)
-│   └── rules.yaml               # R-*    (or rules/<domain>.yaml when large)
+│   ├── objects/<domain>.yaml    # O-*
+│   ├── relations/<domain>.yaml  # REL-*
+│   ├── actions/<domain>.yaml    # A-*
+│   └── rules/<domain>.yaml      # R-*
 ├── changes/
 │   ├── now/<yyyy-mm-dd>-<slug>/proposal.md
 │   └── ended/<yyyy-mm-dd>-<slug>/proposal.md

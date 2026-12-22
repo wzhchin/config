@@ -35,11 +35,11 @@ assert_fail_contains() {
   fi
 }
 
-# 1. Valid 4-model ontology (single-file layout)
+# 1. Valid 4-model ontology (directory-split layout)
 ont="$test_root/valid/docs/ontology"
-mkdir -p "$ont"
+mkdir -p "$ont/objects" "$ont/relations" "$ont/actions" "$ont/rules"
 
-cat >"$ont/objects.yaml" <<'EOF'
+cat >"$ont/objects/commerce.yaml" <<'EOF'
 objects:
   - id: O-order
     name: Order
@@ -79,7 +79,7 @@ objects:
         required: true
 EOF
 
-cat >"$ont/relations.yaml" <<'EOF'
+cat >"$ont/relations/commerce.yaml" <<'EOF'
 relations:
   - id: REL-order-has-refund
     from: O-order
@@ -89,7 +89,7 @@ relations:
     meaning: An order has zero or more refunds.
 EOF
 
-cat >"$ont/actions.yaml" <<'EOF'
+cat >"$ont/actions/commerce.yaml" <<'EOF'
 actions:
   - id: A-pay-order
     summary: Mark an order as paid.
@@ -112,10 +112,11 @@ actions:
       on_repeat: return-existing
   - id: A-list-orders
     summary: List matching orders.
+    target: O-order
     mutates: read
 EOF
 
-cat >"$ont/rules.yaml" <<'EOF'
+cat >"$ont/rules/billing.yaml" <<'EOF'
 rules:
   - id: R-refund-within-paid-amount
     kind: invariant
@@ -132,65 +133,99 @@ EOF
 
 assert_ok "valid canonical ontology" "$check_script" "$ont"
 
-# 2. Subdirectory scale-up layout
+# 2. Nested subdirectory scale-up layout & single-file rejection
 sub_ont="$test_root/subdir/docs/ontology"
-mkdir -p "$sub_ont/objects" "$sub_ont/rules"
-cp "$ont/objects.yaml" "$sub_ont/objects/commerce.yaml"
-cp "$ont/relations.yaml" "$sub_ont/relations.yaml"
-cp "$ont/actions.yaml" "$sub_ont/actions.yaml"
-cp "$ont/rules.yaml" "$sub_ont/rules/billing.yaml"
-assert_ok "subdirectory scale-up layout" "$check_script" "$sub_ont"
+mkdir -p "$sub_ont/objects/core" "$sub_ont/relations" "$sub_ont/actions" "$sub_ont/rules/billing"
+cp "$ont/objects/commerce.yaml" "$sub_ont/objects/core/commerce.yaml"
+cp "$ont/relations/commerce.yaml" "$sub_ont/relations/commerce.yaml"
+cp "$ont/actions/commerce.yaml" "$sub_ont/actions/commerce.yaml"
+cp "$ont/rules/billing.yaml" "$sub_ont/rules/billing/refunds.yaml"
+assert_ok "nested subdirectory layout" "$check_script" "$sub_ont"
 
-# 3. Pure CLI/tool project with ONLY contract rules (no objects/relations/actions)
+single_ont="$test_root/single/docs/ontology"
+mkdir -p "$single_ont"
+cp "$ont/objects/commerce.yaml" "$single_ont/objects.yaml"
+assert_fail_contains "single-file layout rejected" "Single-file ontology 'objects.yaml' is not supported" "$check_script" "$single_ont"
+
+# 3. Minimal CLI/tool project with objects + actions + contract rules (no relations)
 cli_ont="$test_root/cli-only/docs/ontology"
-mkdir -p "$cli_ont"
-cat >"$cli_ont/rules.yaml" <<'EOF'
+mkdir -p "$cli_ont/objects" "$cli_ont/actions" "$cli_ont/rules"
+cat >"$cli_ont/objects/report.yaml" <<'EOF'
+objects:
+  - id: O-report
+    name: Report
+    summary: Exportable tabular report.
+    identity: report_id
+    attributes:
+      - name: report_id
+        type: string
+        required: true
+EOF
+cat >"$cli_ont/actions/report.yaml" <<'EOF'
+actions:
+  - id: A-export-csv
+    summary: Export records as CSV.
+    target: O-report
+    mutates: read
+EOF
+cat >"$cli_ont/rules/format.yaml" <<'EOF'
 rules:
   - id: R-csv-rfc4180-escaping
     kind: contract
     surface: format
+    applies_to: [A-export-csv]
     enforcement: test-verified
     statement: When exporting CSV fields with commas, the system MUST escape them per RFC 4180.
 EOF
-assert_ok "pure rules-only project" "$check_script" "$cli_ont"
+assert_ok "minimal objects+actions+contract rules project without relations" "$check_script" "$cli_ont"
 
 # 4. Schema & referential integrity error checks
 bad_ont="$test_root/bad/docs/ontology"
 mkdir -p "$bad_ont"
-cp "$ont/"*.yaml "$bad_ont/"
+cp -R "$ont/"* "$bad_ont/"
 
 # 4a. Action.rules forbidden
-cat >>"$bad_ont/actions.yaml" <<'EOF'
+cat >>"$bad_ont/actions/commerce.yaml" <<'EOF'
   - id: A-bad-action
     summary: Uses deprecated rules field.
+    target: O-order
     mutates: read
     rules: [R-refund-within-paid-amount]
 EOF
 assert_fail_contains "Action.rules forbidden" "link rules unidirectionally" "$check_script" "$bad_ont"
 
-# 4b. Write action missing required fields
-cp "$ont/actions.yaml" "$bad_ont/actions.yaml"
-cat >>"$bad_ont/actions.yaml" <<'EOF'
+# 4b. Write and read actions missing required fields
+cp "$ont/actions/commerce.yaml" "$bad_ont/actions/commerce.yaml"
+cat >>"$bad_ont/actions/commerce.yaml" <<'EOF'
   - id: A-unsafe-write
     summary: Missing write safeguards.
     mutates: write
 EOF
-assert_fail_contains "write action missing target" "write action must specify 'target'" "$check_script" "$bad_ont"
+assert_fail_contains "write action missing target" "action must specify 'target'" "$check_script" "$bad_ont"
+
+cp "$ont/actions/commerce.yaml" "$bad_ont/actions/commerce.yaml"
+cat >>"$bad_ont/actions/commerce.yaml" <<'EOF'
+  - id: A-orphan-read
+    summary: Read without target.
+    mutates: read
+EOF
+assert_fail_contains "read action missing target" "action must specify 'target'" "$check_script" "$bad_ont"
 
 # 4c. Rule with two MUSTs
-cp "$ont/actions.yaml" "$bad_ont/actions.yaml"
-cat >>"$bad_ont/rules.yaml" <<'EOF'
+cp "$ont/actions/commerce.yaml" "$bad_ont/actions/commerce.yaml"
+cat >>"$bad_ont/rules/billing.yaml" <<'EOF'
   - id: R-two-musts
     kind: contract
     surface: cli
+    applies_to: [A-list-orders]
     enforcement: test-verified
     statement: The system MUST log and MUST exit 1.
 EOF
 assert_fail_contains "rule with two MUSTs" "exact word 'MUST' once (found 2)" "$check_script" "$bad_ont"
 
-# 4d. Domain rule missing applies_to
-cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
-cat >>"$bad_ont/rules.yaml" <<'EOF'
+# 4d. Domain rule missing applies_to, contract rule missing applies_to, and empty applies_to
+cp "$ont/rules/billing.yaml" "$bad_ont/rules/billing.yaml"
+cat >>"$bad_ont/rules/billing.yaml" <<'EOF'
   - id: R-orphan-invariant
     kind: invariant
     enforcement: test-verified
@@ -198,42 +233,71 @@ cat >>"$bad_ont/rules.yaml" <<'EOF'
 EOF
 assert_fail_contains "domain rule missing applies_to" "must declare a non-empty 'applies_to'" "$check_script" "$bad_ont"
 
+cp "$ont/rules/billing.yaml" "$bad_ont/rules/billing.yaml"
+cat >>"$bad_ont/rules/billing.yaml" <<'EOF'
+  - id: R-orphan-contract
+    kind: contract
+    surface: cli
+    enforcement: test-verified
+    statement: The system MUST print valid JSON.
+EOF
+assert_fail_contains "contract rule missing applies_to" "must declare a non-empty 'applies_to'" "$check_script" "$bad_ont"
+
+cp "$ont/rules/billing.yaml" "$bad_ont/rules/billing.yaml"
+cat >>"$bad_ont/rules/billing.yaml" <<'EOF'
+  - id: R-empty-applies-to
+    kind: contract
+    surface: cli
+    applies_to: []
+    enforcement: test-verified
+    statement: The system MUST print valid JSON.
+EOF
+assert_fail_contains "rule with empty applies_to" "must declare a non-empty 'applies_to'" "$check_script" "$bad_ont"
+
 # 4e. Contract rule missing surface
-cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
-cat >>"$bad_ont/rules.yaml" <<'EOF'
+cp "$ont/rules/billing.yaml" "$bad_ont/rules/billing.yaml"
+cat >>"$bad_ont/rules/billing.yaml" <<'EOF'
   - id: R-no-surface
     kind: contract
+    applies_to: [A-list-orders]
     enforcement: test-verified
     statement: The system MUST print valid JSON.
 EOF
 assert_fail_contains "contract rule missing surface" "contract rule must specify 'surface'" "$check_script" "$bad_ont"
 
 # 4f. State transition referencing action that does not touch the object
-cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
-sed -i 's/via: A-issue-refund/via: A-list-orders/' "$bad_ont/objects.yaml"
+cp "$ont/rules/billing.yaml" "$bad_ont/rules/billing.yaml"
+cat >>"$bad_ont/actions/commerce.yaml" <<'EOF'
+  - id: A-list-refunds
+    summary: List refunds.
+    target: O-refund
+    mutates: read
+EOF
+sed -i 's/via: A-issue-refund/via: A-list-refunds/' "$bad_ont/objects/commerce.yaml"
 assert_fail_contains "transition action mismatch" "does not target or relate to 'O-order'" "$check_script" "$bad_ont"
 assert_fail_contains "transition read action forbidden" "must be a write action" "$check_script" "$bad_ont"
 
 # 4g. State transition via read action that DOES target the object still fails
-cp "$ont/objects.yaml" "$bad_ont/objects.yaml"
-cat >>"$bad_ont/actions.yaml" <<'EOF'
+cp "$ont/actions/commerce.yaml" "$bad_ont/actions/commerce.yaml"
+cp "$ont/objects/commerce.yaml" "$bad_ont/objects/commerce.yaml"
+cat >>"$bad_ont/actions/commerce.yaml" <<'EOF'
   - id: A-read-order
     summary: Read a single order.
     target: O-order
     mutates: read
 EOF
-sed -i 's/via: A-issue-refund/via: A-read-order/' "$bad_ont/objects.yaml"
+sed -i 's/via: A-issue-refund/via: A-read-order/' "$bad_ont/objects/commerce.yaml"
 assert_fail_contains "transition via read action" "must be a write action" "$check_script" "$bad_ont"
 
 # 4h. Unreachable state fails
-cp "$ont/actions.yaml" "$bad_ont/actions.yaml"
-cp "$ont/objects.yaml" "$bad_ont/objects.yaml"
-sed -i 's/values: \[created, paid, refunded\]/values: [created, paid, refunded, closed]/' "$bad_ont/objects.yaml"
+cp "$ont/actions/commerce.yaml" "$bad_ont/actions/commerce.yaml"
+cp "$ont/objects/commerce.yaml" "$bad_ont/objects/commerce.yaml"
+sed -i 's/values: \[created, paid, refunded\]/values: [created, paid, refunded, closed]/' "$bad_ont/objects/commerce.yaml"
 assert_fail_contains "unreachable state" "unreachable state(s) from initial 'created': closed" "$check_script" "$bad_ont"
 
 # 4i. Duplicate state transition fails
-cp "$ont/objects.yaml" "$bad_ont/objects.yaml"
-cat >"$bad_ont/objects.yaml" <<'EOF'
+cp "$ont/objects/commerce.yaml" "$bad_ont/objects/commerce.yaml"
+cat >"$bad_ont/objects/commerce.yaml" <<'EOF'
 objects:
   - id: O-order
     name: Order
@@ -269,20 +333,21 @@ EOF
 assert_fail_contains "duplicate state transition" "duplicate state transition" "$check_script" "$bad_ont"
 
 # 4j. Unknown / misspelled fields are rejected (strict schema)
-cp "$ont/objects.yaml" "$bad_ont/objects.yaml"
-cp "$ont/actions.yaml" "$bad_ont/actions.yaml"
-cat >>"$bad_ont/actions.yaml" <<'EOF'
+cp "$ont/objects/commerce.yaml" "$bad_ont/objects/commerce.yaml"
+cp "$ont/actions/commerce.yaml" "$bad_ont/actions/commerce.yaml"
+cat >>"$bad_ont/actions/commerce.yaml" <<'EOF'
   - id: A-typo-action
     summary: Action with misspelled optional field.
+    target: O-order
     mutates: read
     failure_mode: []
 EOF
 assert_fail_contains "unknown field on action" "unexpected field(s) ['failure_mode']" "$check_script" "$bad_ont"
 
 # 4k. Domain rule with surface or invalid check fails
-cp "$ont/actions.yaml" "$bad_ont/actions.yaml"
-cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
-cat >>"$bad_ont/rules.yaml" <<'EOF'
+cp "$ont/actions/commerce.yaml" "$bad_ont/actions/commerce.yaml"
+cp "$ont/rules/billing.yaml" "$bad_ont/rules/billing.yaml"
+cat >>"$bad_ont/rules/billing.yaml" <<'EOF'
   - id: R-bad-domain-surface
     kind: invariant
     surface: api
@@ -292,8 +357,8 @@ cat >>"$bad_ont/rules.yaml" <<'EOF'
 EOF
 assert_fail_contains "surface on domain rule" "'surface' is only allowed on 'contract' rules" "$check_script" "$bad_ont"
 
-cp "$ont/rules.yaml" "$bad_ont/rules.yaml"
-cat >>"$bad_ont/rules.yaml" <<'EOF'
+cp "$ont/rules/billing.yaml" "$bad_ont/rules/billing.yaml"
+cat >>"$bad_ont/rules/billing.yaml" <<'EOF'
   - id: R-bad-check
     kind: invariant
     applies_to: [O-order]
@@ -326,9 +391,11 @@ assert_ok "empty ontology dir" "$check_script" "$empty_ont"
 
 # 5c. Duplicate ID across split files fails
 dup_ont="$test_root/dup/docs/ontology"
-mkdir -p "$dup_ont/rules"
-cp "$cli_ont/rules.yaml" "$dup_ont/rules/a.yaml"
-cp "$cli_ont/rules.yaml" "$dup_ont/rules/b.yaml"
+mkdir -p "$dup_ont/objects" "$dup_ont/actions" "$dup_ont/rules"
+cp "$cli_ont/objects/report.yaml" "$dup_ont/objects/report.yaml"
+cp "$cli_ont/actions/report.yaml" "$dup_ont/actions/report.yaml"
+cp "$cli_ont/rules/format.yaml" "$dup_ont/rules/a.yaml"
+cp "$cli_ont/rules/format.yaml" "$dup_ont/rules/b.yaml"
 assert_fail_contains "duplicate ID across files" "duplicate id 'R-csv-rfc4180-escaping'" "$check_script" "$dup_ont"
 
 # 6. Delta dry-run: valid add + modify + remove
@@ -345,7 +412,7 @@ Add a positive-amount rule and refine CLI contract.
 
 ### R-refund-positive-amount
 Operation: add
-Target file: `docs/ontology/rules.yaml`
+Target file: `docs/ontology/rules/billing.yaml`
 Stories: US1
 Acceptance scenarios: US1/S1
 Before: None
@@ -360,7 +427,7 @@ statement: When A-issue-refund is requested with non-positive amount, the system
 
 ### R-cli-json-empty-output
 Operation: modify
-Target file: `docs/ontology/rules.yaml`
+Target file: `docs/ontology/rules/billing.yaml`
 Stories: US1
 Acceptance scenarios: US1/S2
 Before:
@@ -445,13 +512,14 @@ cat >"$fenced_heading" <<'EOF'
 
 ### R-markdown-heading-safe
 Operation: add
-Target file: `docs/ontology/rules.yaml`
+Target file: `docs/ontology/rules/billing.yaml`
 Before: None
 After:
 ```yaml
 id: R-markdown-heading-safe
 kind: contract
 surface: format
+applies_to: [A-list-orders]
 enforcement: test-verified
 statement: >-
   When formatting Markdown headings like
@@ -464,10 +532,14 @@ None.
 EOF
 assert_ok "fenced yaml containing ## heading parses cleanly" "$check_script" "$ont" --delta "$fenced_heading"
 
-# 6f. Wrong Target file category fails
+# 6f. Wrong Target file category and single-file Target file fail
 wrong_target="$test_root/proposal-wrong-target.md"
-sed 's|docs/ontology/rules.yaml|docs/ontology/objects.yaml|' "$fenced_heading" >"$wrong_target"
+sed 's|docs/ontology/rules/billing.yaml|docs/ontology/objects/billing.yaml|' "$fenced_heading" >"$wrong_target"
 assert_fail_contains "wrong target file category" "does not match category 'rules'" "$check_script" "$ont" --delta "$wrong_target"
+
+single_target="$test_root/proposal-single-target.md"
+sed 's|docs/ontology/rules/billing.yaml|docs/ontology/rules.yaml|' "$fenced_heading" >"$single_target"
+assert_fail_contains "single-file target rejected" "expected rules/<name>.yaml" "$check_script" "$ont" --delta "$single_target"
 
 # 6g. --verify-merged fails before merge and passes after merge
 assert_fail_contains "verify-merged before merge fails" "expected item to exist in canonical" \
@@ -484,7 +556,7 @@ Status: draft
 
 ### O-invoice
 Operation: add
-Target file: `docs/ontology/objects.yaml`
+Target file: `docs/ontology/objects/commerce.yaml`
 Stories: US1
 Acceptance scenarios: US1/S1
 Before: None
@@ -502,7 +574,7 @@ attributes:
 EOF
 
 new_obj_out=$("$check_script" "$ont" --delta "$new_obj_proposal")
-printf '%s' "$new_obj_out" | grep -Fq 'NOTICE: creating new object O-invoice (Invoice) -> docs/ontology/objects.yaml: Billing document issued for a paid order.' \
+printf '%s' "$new_obj_out" | grep -Fq 'NOTICE: creating new object O-invoice (Invoice) -> docs/ontology/objects/commerce.yaml: Billing document issued for a paid order.' \
   || fail "expected explicit new-object notice, got: $new_obj_out"
 
 rule_only_out=$("$check_script" "$ont" --delta "$proposal")
@@ -520,7 +592,7 @@ Status: draft
 
 ### O-refund
 Operation: modify
-Target file: `docs/ontology/objects.yaml`
+Target file: `docs/ontology/objects/commerce.yaml`
 Before:
 ```yaml
 id: O-refund
@@ -613,9 +685,9 @@ assert_fail_contains "unknown ignore ID fails" "unknown action/rule ID" \
 
 # 8. Composite identity tuple and YAML list validation
 comp_ont="$test_root/comp-ontology"
-mkdir -p "$comp_ont"
+mkdir -p "$comp_ont/objects"
 
-cat >"$comp_ont/objects.yaml" <<'EOF'
+cat >"$comp_ont/objects/order.yaml" <<'EOF'
 objects:
   - id: O-order-line
     name: OrderLine
@@ -642,7 +714,7 @@ objects:
 EOF
 assert_ok "valid composite tuple and list identities pass" "$check_script" "$comp_ont"
 
-cat >"$comp_ont/objects.yaml" <<'EOF'
+cat >"$comp_ont/objects/order.yaml" <<'EOF'
 objects:
   - id: O-order-line
     name: OrderLine
@@ -657,7 +729,7 @@ assert_fail_contains "composite identity rejects undeclared attribute" \
   "identity attribute 'missing_col' is not declared in attributes" \
   "$check_script" "$comp_ont"
 
-cat >"$comp_ont/objects.yaml" <<'EOF'
+cat >"$comp_ont/objects/order.yaml" <<'EOF'
 objects:
   - id: O-order-line
     name: OrderLine
@@ -673,7 +745,7 @@ assert_fail_contains "composite identity rejects duplicate attribute" \
   "$check_script" "$comp_ont"
 
 for bad_id in '()' '(order_id)' '(order_id, )' '(order_id, line_no'; do
-  cat >"$comp_ont/objects.yaml" <<EOF
+  cat >"$comp_ont/objects/order.yaml" <<EOF
 objects:
   - id: O-order-line
     name: OrderLine

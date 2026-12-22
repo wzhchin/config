@@ -139,14 +139,16 @@ def load_ontology_with_sources(
         if entry.name.startswith("."):
             continue
         if entry.is_file():
-            if entry.suffix in (".yaml", ".yml"):
-                if entry.stem not in CATEGORIES:
-                    errors.append(
-                        f"Unexpected ontology file '{entry.name}'; expected one of "
-                        f"{', '.join(c + '.yaml' for c in CATEGORIES)}"
-                    )
+            if entry.suffix in (".yaml", ".yml") and entry.stem in CATEGORIES:
+                errors.append(
+                    f"Single-file ontology '{entry.name}' is not supported; store YAML files under "
+                    f"{entry.stem}/ (e.g. {entry.stem}/<name>.yaml)"
+                )
             else:
-                errors.append(f"Unexpected non-YAML file in ontology directory: {entry.name}")
+                errors.append(
+                    f"Unexpected file in ontology directory: '{entry.name}'; store YAML files under "
+                    f"{', '.join(c + '/' for c in CATEGORIES)}"
+                )
         elif entry.is_dir():
             if entry.name not in CATEGORIES:
                 errors.append(
@@ -156,14 +158,8 @@ def load_ontology_with_sources(
 
     for category in CATEGORIES:
         files: list[Path] = []
-        single_yaml = ontology_dir / f"{category}.yaml"
-        single_yml = ontology_dir / f"{category}.yml"
         subdir = ontology_dir / category
 
-        if single_yaml.is_file():
-            files.append(single_yaml)
-        if single_yml.is_file():
-            files.append(single_yml)
         if subdir.is_dir():
             for child in sorted(subdir.rglob("*")):
                 if child.is_file():
@@ -353,13 +349,12 @@ def resolve_target_file(
     if rel_path.suffix not in (".yaml", ".yml"):
         return None, f"Target file '{raw}' must end with .yaml or .yml"
 
-    valid_single = len(rel_parts) == 1 and rel_path.stem == category
     valid_subdir = len(rel_parts) >= 2 and rel_parts[0] == category
-    if not (valid_single or valid_subdir):
+    if not valid_subdir:
         return (
             None,
             f"Target file '{raw}' does not match category '{category}' "
-            f"(expected {category}.yaml or {category}/<name>.yaml)",
+            f"(expected {category}/<name>.yaml)",
         )
 
     resolved = (ontology_dir / rel_path).resolve()
@@ -1326,11 +1321,10 @@ def validate_ontology(data: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
             errors.append(f"{act_id}: 'mutates' must be 'read' or 'write' (got {mutates!r})")
 
         target = act.get("target")
-        if target is not None:
-            if not _is_non_empty_str(target) or target not in objects:
-                errors.append(f"{act_id}: 'target' ({target!r}) must reference an existing object")
-        elif mutates == "write":
-            errors.append(f"{act_id}: write action must specify 'target'")
+        if target is None:
+            errors.append(f"{act_id}: action must specify 'target'")
+        elif not _is_non_empty_str(target) or target not in objects:
+            errors.append(f"{act_id}: 'target' ({target!r}) must reference an existing object")
 
         related = act.get("related_objects")
         if related is not None:
@@ -1459,11 +1453,18 @@ def validate_ontology(data: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
                 )
 
         applies_to = rule.get("applies_to")
+        if not isinstance(applies_to, list) or not applies_to:
+            errors.append(f"{rule_id}: rule must declare a non-empty 'applies_to' list")
+        elif not all(_is_non_empty_str(t) for t in applies_to):
+            errors.append(f"{rule_id}: 'applies_to' must be a list of ontology IDs")
+        else:
+            for tid in applies_to:
+                if tid not in valid_targets:
+                    errors.append(
+                        f"{rule_id}: applies_to references unknown ontology element '{tid}'"
+                    )
+
         if kind in DOMAIN_RULE_KINDS:
-            if not isinstance(applies_to, list) or not applies_to:
-                errors.append(
-                    f"{rule_id}: domain rule ({kind}) must declare a non-empty 'applies_to' list"
-                )
             if "surface" in rule:
                 errors.append(f"{rule_id}: 'surface' is only allowed on 'contract' rules")
         elif kind == "contract":
@@ -1472,16 +1473,6 @@ def validate_ontology(data: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
                 errors.append(
                     f"{rule_id}: contract rule must specify 'surface' in {sorted(ALLOWED_SURFACES)}"
                 )
-
-        if applies_to is not None:
-            if not isinstance(applies_to, list) or not all(_is_non_empty_str(t) for t in applies_to):
-                errors.append(f"{rule_id}: 'applies_to' must be a list of ontology IDs")
-            else:
-                for tid in applies_to:
-                    if tid not in valid_targets:
-                        errors.append(
-                            f"{rule_id}: applies_to references unknown ontology element '{tid}'"
-                        )
 
         check = rule.get("check")
         if check is not None:

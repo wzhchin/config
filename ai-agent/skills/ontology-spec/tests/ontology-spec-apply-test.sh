@@ -51,9 +51,9 @@ assert_not_contains() {
 }
 
 ont="$test_root/project/docs/ontology"
-mkdir -p "$ont"
+mkdir -p "$ont/objects" "$ont/actions" "$ont/rules"
 
-cat >"$ont/objects.yaml" <<'EOF'
+cat >"$ont/objects/orders.yaml" <<'EOF'
 # Domain objects file header comment
 objects:
   # Core order entity comment
@@ -67,20 +67,22 @@ objects:
         required: true
 EOF
 
-cat >"$ont/actions.yaml" <<'EOF'
+cat >"$ont/actions/orders.yaml" <<'EOF'
 # Domain actions header comment
 actions:
   # Untouched read action comment
   - id: A-list-orders
     summary: List matching orders.
+    target: O-order
     mutates: read
   # Temporary action to be removed
   - id: A-legacy-export
     summary: Legacy export endpoint.
+    target: O-order
     mutates: read
 EOF
 
-cat >"$ont/rules.yaml" <<'EOF'
+cat >"$ont/rules/cli.yaml" <<'EOF'
 # Rules file header comment
 rules:
   - id: R-cli-json-empty-output
@@ -102,20 +104,21 @@ Status: approved
 
 ### A-legacy-export
 Operation: remove
-Target file: `docs/ontology/actions.yaml`
+Target file: `docs/ontology/actions/orders.yaml`
 Stories: US1
 Acceptance scenarios: US1/S1
 Before:
 ```yaml
 id: A-legacy-export
 summary: Legacy export endpoint.
+target: O-order
 mutates: read
 ```
 After: None
 
 ### R-cli-json-empty-output
 Operation: modify
-Target file: `docs/ontology/rules.yaml`
+Target file: `docs/ontology/rules/cli.yaml`
 Stories: US1
 Acceptance scenarios: US1/S1
 Before:
@@ -156,13 +159,13 @@ check:
 ```
 EOF
 
-actions_before=$(cat "$ont/actions.yaml")
-rules_before=$(cat "$ont/rules.yaml")
+actions_before=$(cat "$ont/actions/orders.yaml")
+rules_before=$(cat "$ont/rules/cli.yaml")
 
 dry_out=$("$apply_script" "$proposal" --ontology-dir "$ont" --dry-run)
 printf '%s' "$dry_out" | grep -Fq 'DRY-RUN [update]' || fail "missing dry-run update output: $dry_out"
 printf '%s' "$dry_out" | grep -Fq 'DRY-RUN [create]' || fail "missing dry-run create output: $dry_out"
-[[ "$(cat "$ont/actions.yaml")" == "$actions_before" ]] || fail "dry-run modified actions.yaml"
+[[ "$(cat "$ont/actions/orders.yaml")" == "$actions_before" ]] || fail "dry-run modified actions/orders.yaml"
 [[ ! -e "$ont/rules/validation.yaml" ]] || fail "dry-run created rules/validation.yaml"
 
 # 2. Failed apply leaves disk completely untouched (atomic validation before write)
@@ -181,13 +184,14 @@ After:
 id: R-good-new-rule
 kind: contract
 surface: cli
+applies_to: [A-list-orders]
 enforcement: test-verified
 statement: CLI MUST exit 0 on --version.
 ```
 
 ### R-cli-json-empty-output
 Operation: modify
-Target file: `docs/ontology/rules.yaml`
+Target file: `docs/ontology/rules/cli.yaml`
 Before:
 ```yaml
 id: R-cli-json-empty-output
@@ -211,7 +215,7 @@ EOF
 assert_fail_contains "bad proposal aborts cleanly" "baseline does not match" \
   "$apply_script" "$bad_proposal" --ontology-dir "$ont"
 [[ ! -e "$ont/rules/new.yaml" ]] || fail "failed apply created rules/new.yaml"
-[[ "$(cat "$ont/rules.yaml")" == "$rules_before" ]] || fail "failed apply modified rules.yaml"
+[[ "$(cat "$ont/rules/cli.yaml")" == "$rules_before" ]] || fail "failed apply modified rules/cli.yaml"
 
 # 3. Missing Target file fails cleanly
 missing_tf="$test_root/proposal-no-tf.md"
@@ -228,6 +232,7 @@ After:
 id: R-missing-tf
 kind: contract
 surface: cli
+applies_to: [A-list-orders]
 enforcement: test-verified
 statement: CLI MUST exit 0.
 ```
@@ -235,18 +240,42 @@ EOF
 assert_fail_contains "missing Target file rejected by apply" "'Target file:' is required" \
   "$apply_script" "$missing_tf" --ontology-dir "$ont"
 
+# 3b. Single-file Target file rejected by apply
+single_tf="$test_root/proposal-single-tf.md"
+cat >"$single_tf" <<'EOF'
+# Change: single-target-file
+
+## Ontology delta
+
+### R-single-tf
+Operation: add
+Target file: `docs/ontology/rules.yaml`
+Before: None
+After:
+```yaml
+id: R-single-tf
+kind: contract
+surface: cli
+applies_to: [A-list-orders]
+enforcement: test-verified
+statement: CLI MUST exit 0.
+```
+EOF
+assert_fail_contains "single-file Target file rejected by apply" "expected rules/<name>.yaml" \
+  "$apply_script" "$single_tf" --ontology-dir "$ont"
+
 # 4. Successful apply updates existing files preserving comments, creates subdir file, and passes --verify-merged
 apply_out=$("$apply_script" "$proposal" --ontology-dir "$ont")
 printf '%s' "$apply_out" | grep -Fq 'APPLIED [update]' || fail "missing APPLIED update output: $apply_out"
 printf '%s' "$apply_out" | grep -Fq 'APPLIED [create]' || fail "missing APPLIED create output: $apply_out"
 
-assert_contains "$ont/actions.yaml" '# Domain actions header comment'
-assert_contains "$ont/actions.yaml" '# Untouched read action comment'
-assert_contains "$ont/actions.yaml" 'id: A-list-orders'
-assert_not_contains "$ont/actions.yaml" 'A-legacy-export'
+assert_contains "$ont/actions/orders.yaml" '# Domain actions header comment'
+assert_contains "$ont/actions/orders.yaml" '# Untouched read action comment'
+assert_contains "$ont/actions/orders.yaml" 'id: A-list-orders'
+assert_not_contains "$ont/actions/orders.yaml" 'A-legacy-export'
 
-assert_contains "$ont/rules.yaml" '# Rules file header comment'
-assert_contains "$ont/rules.yaml" 'matches zero orders'
+assert_contains "$ont/rules/cli.yaml" '# Rules file header comment'
+assert_contains "$ont/rules/cli.yaml" 'matches zero orders'
 
 [[ -f "$ont/rules/validation.yaml" ]] || fail "expected rules/validation.yaml to be created"
 assert_contains "$ont/rules/validation.yaml" 'id: R-order-id-format'
@@ -310,7 +339,7 @@ Status: approved
 
 ### O-shipment
 Operation: add
-Target file: `docs/ontology/objects.yaml`
+Target file: `docs/ontology/objects/orders.yaml`
 Stories: US1
 Acceptance scenarios: US1/S1
 Before: None
@@ -328,11 +357,11 @@ attributes:
 EOF
 
 new_obj_dry=$("$apply_script" "$new_obj_prop" --ontology-dir "$ont" --dry-run)
-printf '%s' "$new_obj_dry" | grep -Fq "NOTICE: creating new object O-shipment (Shipment) -> $ont/objects.yaml: Physical delivery package for an order." \
+printf '%s' "$new_obj_dry" | grep -Fq "NOTICE: creating new object O-shipment (Shipment) -> $ont/objects/orders.yaml: Physical delivery package for an order." \
   || fail "missing new-object notice on dry-run: $new_obj_dry"
 
 new_obj_applied=$("$apply_script" "$new_obj_prop" --ontology-dir "$ont")
-printf '%s' "$new_obj_applied" | grep -Fq "NOTICE: creating new object O-shipment (Shipment) -> $ont/objects.yaml: Physical delivery package for an order." \
+printf '%s' "$new_obj_applied" | grep -Fq "NOTICE: creating new object O-shipment (Shipment) -> $ont/objects/orders.yaml: Physical delivery package for an order." \
   || fail "missing new-object notice on apply: $new_obj_applied"
 assert_ok "canonical check passes after adding new object" "$check_script" "$ont"
 assert_ok "verify-merged passes after adding new object" "$check_script" "$ont" --verify-merged "$new_obj_prop"

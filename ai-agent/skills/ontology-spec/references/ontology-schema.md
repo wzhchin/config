@@ -1,6 +1,6 @@
 # Ontology Schema Reference
 
-Canonical ontology files live under `docs/ontology/`. Each category can be stored as a single file (`objects.yaml`, `relations.yaml`, `actions.yaml`, `rules.yaml`) or split into a subdirectory (`objects/*.yaml`, `relations/*.yaml`, `actions/*.yaml`, `rules/*.yaml`). Create only the files the project actually needs.
+Canonical ontology files live under `docs/ontology/` and are organized strictly by category subdirectories (`objects/*.yaml`, `relations/*.yaml`, `actions/*.yaml`, `rules/*.yaml`). Single-file layouts (`objects.yaml`, `relations.yaml`, `actions.yaml`, `rules.yaml`) are not supported. Create only the files the project actually needs.
 
 ## Global ID rules
 
@@ -16,13 +16,13 @@ Canonical ontology files live under `docs/ontology/`. Each category can be store
 ## Modeling guardrails
 
 - Strict schema: only documented fields are allowed on objects, relations, actions, rules, and their nested blocks; unknown or misspelled fields fail `ontology-spec-check`.
-- **Model both domain and interaction concepts**: For interactive features—especially pages or views with multiple related/coordinated parts (e.g., linked panels, filter/list/detail regions, workspace/editor views, shared selections, drafts, or multi-step flows)—designing ontology elements (`O-*`, `REL-*`, `A-*`, `R-*`) to capture those interaction parts, their cross-region relationships, states, user actions, and synchronization rules is recommended. Do not invent fake objects for stateless styling atoms, CLI flags, or wire formats; model pure delivery and interface contracts as `kind: contract` rules with `surface`.
+- **Model both domain and interaction concepts**: For interactive features—especially pages or views with multiple related/coordinated parts (e.g., linked panels, filter/list/detail regions, workspace/editor views, shared selections, drafts, or multi-step flows)—designing ontology elements (`O-*`, `REL-*`, `A-*`, `R-*`) to capture those interaction parts, their cross-region relationships, states, user actions, and synchronization rules is recommended. Do not invent fake objects for stateless styling atoms, CLI flags, or wire formats; model pure delivery and interface contracts as `kind: contract` rules with `surface`, attached via `applies_to` to existing `O-*`, `REL-*`, or `A-*` elements.
 - Whenever creating a new `O-*` object, you MUST explicitly notify the user (ID, `name`, `summary`, target file, and why an existing object or `contract` rule does not suffice); never introduce a new `O-*` silently.
 - Do not put implementation details, database schemas, architecture, task lists, or terminal transcripts into ontology items.
 - Keep `Rule.applies_to` as the single source of truth linking rules to objects, relations, and actions; never duplicate rule lists inside `Action` definitions.
 - Write every rule `statement` as a single observable sentence with exactly one `MUST`. Include any condition that changes the result in the same sentence so the rule stays testable without its change record; split distinct observable outcomes into separate rules.
 
-## 1. Objects (`objects.yaml` or `objects/*.yaml`)
+## 1. Objects (`objects/*.yaml`)
 
 > **Explicit notice required**: Creating any new `O-*` expands the ontology model. You MUST explicitly call out every new `O-*` (ID, `name`, `summary`, target file, and justification) to the user before requesting approval and again when reporting the merge into `docs/ontology/`.
 
@@ -76,7 +76,7 @@ objects:
           via: A-issue-refund
 ```
 
-## 2. Relations (`relations.yaml` or `relations/*.yaml`)
+## 2. Relations (`relations/*.yaml`)
 
 Top-level key: `relations` (list of relation items).
 
@@ -101,7 +101,7 @@ relations:
     meaning: An order records zero or more refund requests issued against its paid amount.
 ```
 
-## 3. Actions (`actions.yaml` or `actions/*.yaml`)
+## 3. Actions (`actions/*.yaml`)
 
 Top-level key: `actions` (list of action items).
 
@@ -111,16 +111,15 @@ Required fields:
 - `id`: `A-<kebab-slug>`
 - `summary`: one-sentence action semantics (non-empty string)
 - `mutates`: `read | write`
+- `target`: existing `O-*`
 
 Conditionally required fields:
 - When `mutates: write`:
-  - `target`: existing `O-*` (required)
   - `actors`: non-empty list of role/principal names (required)
   - `confirmation`: `none | user | approval` (required)
   - `idempotency`: mapping `{ key, on_repeat }` or string `non-idempotent` (required)
     - When mapping: `key` (non-empty string) and `on_repeat` (`return-existing | reject | no-op`)
 - When `mutates: read`:
-  - `target` is optional (if set, MUST be an existing `O-*`).
   - `actors`, `confirmation`, `idempotency` are optional.
 
 Optional fields:
@@ -162,7 +161,7 @@ actions:
         outcome: Reject the request without creating an approved O-refund or changing O-order.status.
 ```
 
-## 4. Rules (`rules.yaml` or `rules/*.yaml`)
+## 4. Rules (`rules/*.yaml`)
 
 Top-level key: `rules` (list of rule items).
 
@@ -172,15 +171,14 @@ Required fields:
 - `id`: `R-<kebab-slug>`
 - `kind`: `invariant | precondition | authorization | policy | derivation | contract`
 - `enforcement`: `runtime-gate | test-verified | both`
+- `applies_to`: non-empty list of existing `O-*`, `REL-*`, or `A-*` IDs.
 - `statement`: single observable normative sentence containing **exact word `MUST` once and only once**.
 
 Conditionally required fields:
 - When `kind` is a domain kind (`invariant | precondition | authorization | policy | derivation`):
-  - `applies_to`: non-empty list of existing `O-*`, `REL-*`, or `A-*` IDs (required).
   - `surface` MUST NOT be set.
 - When `kind: contract`:
   - `surface`: `ui | cli | api | ops | format | other` (required).
-  - `applies_to`: optional list of existing `O-*`, `REL-*`, or `A-*` IDs (every listed ID MUST exist).
 
 Optional fields:
 - `check`: structured machine-readable check hint (`{ when?, condition, outcome }`; `condition` and `outcome` are required non-empty strings, `when` is optional non-empty string).
@@ -203,8 +201,9 @@ rules:
   - id: R-cli-json-empty-output
     kind: contract
     surface: cli
+    applies_to: [A-list-orders]
     enforcement: test-verified
     statement: >-
-      When the CLI runs with --json and matches zero records, the system MUST
-      print [] to stdout and exit with code 0.
+      When A-list-orders runs with --json and matches zero records, the system
+      MUST print [] to stdout and exit with code 0.
 ```

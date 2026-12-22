@@ -25,7 +25,7 @@ Use this guide for **Standard changes** when drafting, updating, or reviewing `d
 - **Ontology delta**:
   - **Interaction modeling**: For interactive UI changes—such as a page with multiple related or synchronized regions (e.g., filter bar + list + detail pane, canvas + inspector, or multi-step views sharing state)—modeling those interaction parts as `O-*`, their cross-region links as `REL-*`, user operations as `A-*`, and coordination/behavior constraints as `R-*` is recommended (still explicitly notifying the user for every new `O-*`).
   - Link every delta entry to `US1/S1` and include `### <ID>`, `Operation` (`add`, `modify`, or `remove`), `Target file`, `Stories`, `Acceptance scenarios`, `Before`, and `After`.
-  - `Target file` MUST match the item's category (`docs/ontology/<category>.yaml` or `docs/ontology/<category>/<name>.yaml`) and, for `modify`/`remove`, match the existing canonical file; `scripts/ontology-spec-apply` uses it directly.
+  - `Target file` MUST match the item's category (`docs/ontology/<category>/<name>.yaml`) and, for `modify`/`remove`, match the existing canonical file; `scripts/ontology-spec-apply` uses it directly.
   - `add`: `Before: None`; `After:` full item YAML in a fenced `yaml` block. **When adding any new `O-*` object**, you MUST explicitly notify the user (ID, `name`, `summary`, target file, and why an existing object or `contract` rule does not suffice)—never bury a new `O-*` inside a proposal without an explicit callout.
   - `modify`: `Before:` exact current full item YAML (enables concurrent drift detection); `After:` exact final full item YAML.
   - `remove`: `Before:` exact current full item YAML; `After: None`. Verify the observable post-removal outcome via acceptance scenarios; represent any lasting replacement behavior with a separate `add` or `modify` entry.
@@ -64,7 +64,7 @@ Archive: Move `docs/changes/now/<yyyy-mm-dd>-<change-slug>/` to `docs/changes/en
 
 ## Affected ontology files
 
-- `docs/ontology/<category>.yaml`
+- `docs/ontology/<category>/<name>.yaml`
 
 ## Ontology delta
 
@@ -74,7 +74,7 @@ Archive: Move `docs/changes/now/<yyyy-mm-dd>-<change-slug>/` to `docs/changes/en
 
 Operation: <add | modify | remove>
 
-Target file: `docs/ontology/<category>.yaml`
+Target file: `docs/ontology/<category>/<name>.yaml`
 
 Stories: US1
 

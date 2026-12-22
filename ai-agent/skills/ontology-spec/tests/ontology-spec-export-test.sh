@@ -19,9 +19,9 @@ assert_contains() {
 }
 
 ont="$test_root/docs/ontology"
-mkdir -p "$ont"
+mkdir -p "$ont/objects" "$ont/relations" "$ont/actions" "$ont/rules"
 
-cat >"$ont/objects.yaml" <<'EOF'
+cat >"$ont/objects/maintenance.yaml" <<'EOF'
 objects:
   - id: O-device
     name: Device
@@ -66,7 +66,7 @@ objects:
         required: true
 EOF
 
-cat >"$ont/relations.yaml" <<'EOF'
+cat >"$ont/relations/maintenance.yaml" <<'EOF'
 relations:
   - id: REL-device-has-work-order
     from: O-device
@@ -76,7 +76,7 @@ relations:
     meaning: A device tracks zero or more work orders.
 EOF
 
-cat >"$ont/actions.yaml" <<'EOF'
+cat >"$ont/actions/maintenance.yaml" <<'EOF'
 actions:
   - id: A-create-work-order
     summary: Open a maintenance work order.
@@ -99,7 +99,7 @@ actions:
       on_repeat: no-op
 EOF
 
-cat >"$ont/rules.yaml" <<'EOF'
+cat >"$ont/rules/maintenance.yaml" <<'EOF'
 rules:
   - id: R-retired-device-no-work-order
     kind: invariant
@@ -109,6 +109,7 @@ rules:
   - id: R-cli-empty-json
     kind: contract
     surface: cli
+    applies_to: [O-work-order]
     enforcement: test-verified
     statement: When CLI runs with --json and finds no work orders, it MUST print [].
 EOF
@@ -124,7 +125,7 @@ assert_contains "$out" '[*] --> online'
 assert_contains "$out" 'online --> s_in_maintenance : A-create-work-order'
 assert_contains "$out" 's_in_maintenance --> retired : A-retire-device'
 assert_contains "$out" '| `A-create-work-order` | write | `O-device` | ops-operator | none | R-retired-device-no-work-order |'
-assert_contains "$out" '| `R-cli-empty-json` | cli | - | test-verified |'
+assert_contains "$out" '| `R-cli-empty-json` | cli | `O-work-order` | test-verified |'
 
 # Preview export with --delta
 proposal="$test_root/proposal.md"
