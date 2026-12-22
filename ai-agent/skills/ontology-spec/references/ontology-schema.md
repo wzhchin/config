@@ -32,7 +32,7 @@ Required fields:
 - `id`: `O-<kebab-slug>`
 - `name`: human-readable name (non-empty string)
 - `summary`: one-sentence domain or interaction definition (non-empty string)
-- `identity`: primary identifier attribute name (non-empty string; must exist in `attributes`)
+- `identity`: primary identifier attribute name (non-empty string, e.g. `order_id`), or a composite primary key written as a tuple string (e.g. `(chnot_path, line)`) or YAML list (e.g. `[chnot_path, line]`) of 2+ distinct attribute names; every referenced attribute must exist in `attributes`
 - `attributes`: non-empty list of `{ name, type, required, values?, constraints?, summary? }`
   - Allowed `type`: `string | number | integer | boolean | datetime | enum | object | list`
   - When `type: enum`, `values` MUST be a non-empty list of strings.

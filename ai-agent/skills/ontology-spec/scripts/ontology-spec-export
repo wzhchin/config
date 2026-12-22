@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from _ontology_lib import (  # noqa: E402
     apply_delta,
     load_ontology_with_sources,
+    parse_identity_fields,
     parse_proposal_delta,
     validate_ontology,
 )
@@ -65,10 +66,12 @@ def render_mermaid_report(data: dict[str, dict[str, dict[str, Any]]]) -> str:
             obj = objects[obj_id]
             mid = _mermaid_id(obj_id)
             lines.append(f"    {mid} {{")
+            id_fields, _ = parse_identity_fields(obj.get("identity"))
+            pk_fields = set(id_fields)
             for attr in obj.get("attributes") or []:
                 aname = attr["name"]
                 atype = attr["type"]
-                pk = " PK" if aname == obj.get("identity") else ""
+                pk = " PK" if aname in pk_fields else ""
                 lines.append(f"        {atype} {aname}{pk}")
             lines.append("    }")
         for rel_id in sorted(relations):

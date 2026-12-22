@@ -611,4 +611,85 @@ assert_fail_contains "delta+trace catches new uncovered rule" "UNCOVERED: R-refu
 assert_fail_contains "unknown ignore ID fails" "unknown action/rule ID" \
   "$check_script" "$ont" --trace "$tests_dir" --ignore R-does-not-exist
 
+# 8. Composite identity tuple and YAML list validation
+comp_ont="$test_root/comp-ontology"
+mkdir -p "$comp_ont"
+
+cat >"$comp_ont/objects.yaml" <<'EOF'
+objects:
+  - id: O-order-line
+    name: OrderLine
+    summary: A line item identified by its order and line number.
+    identity: (order_id, line_no)
+    attributes:
+      - name: order_id
+        type: string
+        required: true
+      - name: line_no
+        type: integer
+        required: true
+  - id: O-order-note
+    name: OrderNote
+    summary: A note item identified by a composite YAML list key.
+    identity: [order_id, note_seq]
+    attributes:
+      - name: order_id
+        type: string
+        required: true
+      - name: note_seq
+        type: integer
+        required: true
+EOF
+assert_ok "valid composite tuple and list identities pass" "$check_script" "$comp_ont"
+
+cat >"$comp_ont/objects.yaml" <<'EOF'
+objects:
+  - id: O-order-line
+    name: OrderLine
+    summary: Line item with missing composite identity attribute.
+    identity: (order_id, missing_col)
+    attributes:
+      - name: order_id
+        type: string
+        required: true
+EOF
+assert_fail_contains "composite identity rejects undeclared attribute" \
+  "identity attribute 'missing_col' is not declared in attributes" \
+  "$check_script" "$comp_ont"
+
+cat >"$comp_ont/objects.yaml" <<'EOF'
+objects:
+  - id: O-order-line
+    name: OrderLine
+    summary: Line item with duplicate composite identity attribute.
+    identity: (order_id, order_id)
+    attributes:
+      - name: order_id
+        type: string
+        required: true
+EOF
+assert_fail_contains "composite identity rejects duplicate attribute" \
+  "duplicate attribute in composite identity" \
+  "$check_script" "$comp_ont"
+
+for bad_id in '()' '(order_id)' '(order_id, )' '(order_id, line_no'; do
+  cat >"$comp_ont/objects.yaml" <<EOF
+objects:
+  - id: O-order-line
+    name: OrderLine
+    summary: Line item with malformed composite identity.
+    identity: "$bad_id"
+    attributes:
+      - name: order_id
+        type: string
+        required: true
+      - name: line_no
+        type: integer
+        required: true
+EOF
+  assert_fail_contains "composite identity rejects malformed '$bad_id'" \
+    "invalid composite identity tuple" \
+    "$check_script" "$comp_ont"
+done
+
 printf 'PASS: ontology-spec-check\n'

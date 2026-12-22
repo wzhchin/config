@@ -1079,6 +1079,36 @@ def apply_delta_to_files(
     return actions_report, []
 
 
+def parse_identity_fields(identity: Any) -> tuple[list[str], str | None]:
+    """Parse an object's single or composite primary key declaration.
+
+    Accepts:
+    - A single non-empty attribute name string, e.g. ``"order_id"``.
+    - A tuple string of 2+ distinct attribute names, e.g. ``"(chnot_path, line)"``.
+    - A YAML list of 2+ distinct non-empty attribute name strings, e.g. ``["chnot_path", "line"]``.
+    """
+    if isinstance(identity, list):
+        if len(identity) < 2 or not all(_is_non_empty_str(item) for item in identity):
+            return [], "composite 'identity' list must contain at least 2 non-empty attribute names"
+        fields = [item.strip() for item in identity]
+        if len(set(fields)) != len(fields):
+            return [], f"duplicate attribute in composite identity '{identity}'"
+        return fields, None
+    if _is_non_empty_str(identity):
+        raw = identity.strip()
+        if raw.startswith("(") or raw.endswith(")"):
+            if not (raw.startswith("(") and raw.endswith(")")):
+                return [], f"invalid composite identity tuple '{identity}'"
+            parts = [part.strip() for part in raw[1:-1].split(",")]
+            if len(parts) < 2 or any(not part for part in parts):
+                return [], f"invalid composite identity tuple '{identity}'"
+            if len(set(parts)) != len(parts):
+                return [], f"duplicate attribute in composite identity '{identity}'"
+            return parts, None
+        return [raw], None
+    return [], "missing non-empty string or composite identity"
+
+
 def validate_ontology(data: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
     """Validate schema, unknown fields, referential integrity, state machines, and anti-hollowing rules."""
     errors: list[str] = []
@@ -1096,8 +1126,9 @@ def validate_ontology(data: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
         if not _is_non_empty_str(obj.get("summary")):
             errors.append(f"{obj_id}: missing non-empty string 'summary'")
         identity = obj.get("identity")
-        if not _is_non_empty_str(identity):
-            errors.append(f"{obj_id}: missing non-empty string 'identity'")
+        id_fields, id_err = parse_identity_fields(identity)
+        if id_err:
+            errors.append(f"{obj_id}: {id_err}")
 
         attrs = obj.get("attributes")
         attr_map: dict[str, dict[str, Any]] = {}
@@ -1141,8 +1172,18 @@ def validate_ontology(data: dict[str, dict[str, dict[str, Any]]]) -> list[str]:
                 if "summary" in attr and not _is_non_empty_str(attr.get("summary")):
                     errors.append(f"{obj_id}.{aname}: 'summary' must be a non-empty string")
 
-        if _is_non_empty_str(identity) and attr_map and identity not in attr_map:
-            errors.append(f"{obj_id}: identity '{identity}' is not declared in attributes")
+        if id_fields and attr_map:
+            if len(id_fields) == 1:
+                if id_fields[0] not in attr_map:
+                    errors.append(
+                        f"{obj_id}: identity '{id_fields[0]}' is not declared in attributes"
+                    )
+            else:
+                for field in id_fields:
+                    if field not in attr_map:
+                        errors.append(
+                            f"{obj_id}: identity attribute '{field}' is not declared in attributes"
+                        )
 
         states = obj.get("states")
         if states is not None:

@@ -53,6 +53,17 @@ objects:
       - name: order_id
         type: string
         required: true
+  - id: O-work-order-line
+    name: WorkOrderLine
+    summary: Individual step inside a maintenance work order.
+    identity: (order_id, line_no)
+    attributes:
+      - name: order_id
+        type: string
+        required: true
+      - name: line_no
+        type: integer
+        required: true
 EOF
 
 cat >"$ont/relations.yaml" <<'EOF'
@@ -104,6 +115,8 @@ EOF
 
 out=$("$export_script" --format mermaid "$ont")
 assert_contains "$out" 'erDiagram'
+assert_contains "$out" 'string order_id PK'
+assert_contains "$out" 'integer line_no PK'
 assert_contains "$out" 'O_device ||--o{ O_work_order : "REL-device-has-work-order"'
 assert_contains "$out" 'stateDiagram-v2'
 assert_contains "$out" 'state "in-maintenance" as s_in_maintenance'
