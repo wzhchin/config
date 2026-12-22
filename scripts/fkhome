@@ -24,9 +24,9 @@ CMDS=("$@")
 EXTRA_ARGS=()
 
 try_load() {
-    printf '-> try loading %s\n' "$1" >&2
+    printf '=> try loading %s\n' "$1" >&2
     if [[ -f $1 ]]; then
-        printf '->> LOAD %s\n' "$1" >&2
+        printf '=>> LOAD %s\n' "$1" >&2
         # shellcheck source=/dev/null
         source "$1"
     fi
