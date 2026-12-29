@@ -1,0 +1,646 @@
+#!/usr/bin/env python3
+"""Pick an AI agent session with fzf, resume it, and stay in its directory.
+
+Every session of the known agents (grok, codex, claude, agy, pi) is listed in
+one fzf window.  The session you pick is resumed with the agent that created
+it, inside the directory it was created in, and when the agent exits you are
+left in an interactive sub-shell in that directory.  Type `exit` to return to
+the shell you started from.  Sessions that were opened but never typed into
+are left out.
+
+Usage: asw [-c] [-a AGENTS] [-l] [-- AGENT_ARGS...]
+  -c          only sessions whose directory is inside the current one
+  -a AGENTS   comma separated agent names (default: grok,codex,claude,agy,pi)
+  -l          print the list instead of opening fzf
+  -- ARGS     extra arguments handed to the agent command
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import unicodedata
+import urllib.parse
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+AGENTS = ("grok", "codex", "claude", "agy", "pi")
+ALIASES = {"antigravity": "agy", "claude-code": "claude"}
+COLORS = {"grok": "31", "codex": "36", "claude": "95", "agy": "94", "pi": "93"}
+ANTIGRAVITY_DIRS = (
+    "antigravity-cli",
+    "antigravity",
+    "antigravity-ide",
+    "antigravity-backup",
+)
+UUID = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.I)
+FILE_URI = re.compile(r"file://[^\s\"'\\]+")
+INJECTED = re.compile(r"<(system-reminder|skill_information)>.*?</\1>", re.S)
+COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
+USER_QUERY = re.compile(r"<user_query>\s*(.*?)\s*</user_query>", re.S)
+# Claude Code transcript lines that carry a prompt we do not want as a title.
+NOISE = ("<local-command-stdout>", "<bash-input>", "<bash-stdout>", "Caveat: The messages below")
+# Generated titles and the first user message always sit near the start of a
+# transcript, so only this much of a transcript head is ever scanned.
+HEAD_LIMIT = 2 << 20
+TITLE_LIMIT = 64  # terminal columns; the title line pads titles to this width
+DIR_LIMIT = 40  # terminal columns; the directory on the first line is cut here
+FULL_LIMIT = 600
+PREVIEW = (
+    "printf '%s\\n\\nagent  %s\\ncwd    %s\\ntime   %s\\n"
+    "id     %s\\n' {7} {2} {3} {4} {6}; "
+    "[ -n {8} ] && printf '\\nfirst message\\n%s\\n' {8}"
+)
+FZF = (
+    "fzf",
+    "--ansi",
+    "--read0",  # items carry a \n, so every session renders as two lines
+    "--print0",
+    "--delimiter=\t",
+    "--with-nth=2..5",
+    "--nth=2..5,8",
+    "--reverse",
+    "--border",
+    "--prompt=asw> ",
+    "--header-first",
+    f"--preview={PREVIEW}",
+    "--preview-window=right,40%,wrap,border-left",
+    "--bind=?:toggle-preview",
+)
+
+
+@dataclass
+class Session:
+    agent: str
+    id: str
+    cwd: str
+    title: str
+    updated_ms: int
+    path: str = ""  # transcript file; pi resumes by it
+    first: str = ""  # the first prompt the user typed, when it is not the title itself
+
+    def argv(self, extra: list[str]) -> list[str]:
+        if self.agent == "grok":
+            return ["grok", "-r", self.id, *extra]
+        if self.agent == "codex":
+            return ["codex", "resume", self.id, *extra]
+        if self.agent == "claude":
+            return ["claude", "--resume", self.id, *extra]
+        if self.agent == "agy":
+            return ["agy", "--conversation", self.id, *extra]
+        return ["pi", "--session", self.path, *extra]
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="asw",
+        usage="%(prog)s [-h] [-c] [-a AGENTS] [-l] [-- AGENT_ARGS]",
+        description="Pick an AI agent session with fzf, resume it, and stay in its directory.",
+        epilog=("every session of every agent is listed, newest first; the chosen one is "
+                "resumed with the\nsame agent in its original directory, and you are left in a "
+                "sub-shell there afterwards.\n\n"
+                "resume commands:\n"
+                "  grok -r ID   codex resume ID   claude --resume ID   "
+                "agy --conversation ID   pi --session FILE\n\n"
+                "examples:\n"
+                "  asw -c               only sessions under the current directory\n"
+                "  asw -a codex,claude  limit the agents\n"
+                "  asw -- --model x     everything after -- goes to the agent command"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("-c", "--cwd", action="store_true",
+                        help="only sessions whose directory is inside the current one")
+    parser.add_argument("-a", "--agents", default=",".join(AGENTS),
+                        help="comma separated agent names (default: %(default)s)")
+    parser.add_argument("-l", "--list", action="store_true",
+                        help="print the list instead of opening fzf")
+    parser.add_argument("extra", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    agents = _agents(args.agents)
+    if not agents:
+        parser.error(f"unknown agent(s) {args.agents!r}; choose from {', '.join(AGENTS)}")
+    extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
+
+    sessions = _sessions(agents)
+    if args.cwd:
+        sessions = [s for s in sessions if _under(s.cwd, Path.cwd())]
+    sessions.sort(key=lambda s: (s.updated_ms, s.id), reverse=True)
+
+    if args.list:
+        for session in sessions:
+            print("\t".join((session.agent, _clock(session.updated_ms),
+                             session.title, _short(session.cwd), session.id)))
+        return 0
+    if not sessions:
+        scope = "under " + os.getcwd() if args.cwd else ""
+        print(f"asw: no sessions found {scope}".rstrip(), file=sys.stderr)
+        return 1
+    session = _pick(sessions)
+    if session is None:
+        return 0
+    return _launch(session, extra)
+
+
+def _agents(value: str) -> list[str]:
+    names: list[str] = []
+    for item in value.split(","):
+        name = ALIASES.get(item.strip().lower(), item.strip().lower())
+        if name in AGENTS and name not in names:
+            names.append(name)
+    return names
+
+
+def _sessions(agents: list[str]) -> list[Session]:
+    found: list[Session] = []
+    for agent in agents:
+        try:
+            found.extend(DISCOVER[agent]())
+        except Exception as error:  # one broken store must not hide the others
+            print(f"asw: {agent}: {error}", file=sys.stderr)
+    return found
+
+
+# discovery -----------------------------------------------------------------
+
+
+def _grok_sessions() -> list[Session]:
+    sessions: list[Session] = []
+    for path in (_grok_home() / "sessions").glob("*/*/summary.json"):
+        data = _read_json(path)
+        info = data.get("info")
+        if not isinstance(info, dict) or not isinstance(info.get("id"), str):
+            continue
+        kind = data.get("session_kind")
+        if isinstance(kind, str) and kind.startswith("subagent"):
+            continue
+        first = _grok_first_user(path.with_name("chat_history.jsonl"))
+        title = _clean(data.get("generated_title")) or _clean(data.get("session_summary")) or first
+        if not title:
+            continue  # opened but never typed into
+        sessions.append(Session("grok", info["id"], str(info.get("cwd") or ""), title,
+                                _stamp_ms(data.get("last_active_at")),
+                                first=first if first != title else ""))
+    return sessions
+
+
+def _grok_first_user(path: Path) -> str:
+    """The first prompt the user typed; records grok injected carry synthetic_reason."""
+    try:
+        handle = path.open("rb")
+    except OSError:
+        return ""
+    consumed = 0
+    with handle:
+        for number, line in enumerate(handle):
+            consumed += len(line)
+            if consumed > HEAD_LIMIT or number > 80:
+                return ""
+            # Records grok injects (reminders, project instructions) end with
+            # synthetic_reason; parsing them just to skip them is the slow path.
+            if b'"type":"user"' not in line or b'"synthetic_reason"' in line[-40:]:
+                continue
+            record = _json(line)
+            if record.get("type") != "user" or record.get("synthetic_reason"):
+                continue
+            text = _unwrap(_blocks_text(record.get("content")))
+            if text.lstrip().startswith("<user_info>"):
+                continue
+            text = _clean(text)
+            if text:
+                return text
+    return ""
+
+
+def _codex_sessions() -> list[Session]:
+    database = _codex_database()
+    if database is None:
+        return []
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(threads)")}
+        if not {"id", "cwd", "updated_at_ms"} <= columns:
+            return []
+        optional = {name: name if name in columns else "NULL"
+                    for name in ("name", "title", "first_user_message")}
+        # Rows with another thread_source are sub-agent and review threads.
+        scope = ("WHERE thread_source = 'user'" if "thread_source" in columns
+                 else "WHERE source IS NULL OR source NOT LIKE '{%'")
+        rows = connection.execute(
+            "SELECT id, cwd, updated_at_ms, {name}, {title}, {first_user_message} "
+            f"FROM threads {scope}".format(**optional)
+        )
+        sessions: list[Session] = []
+        for session_id, cwd, updated, name, title, first in rows:
+            title = _clean(name) or _clean(title) or _clean(first)
+            if title:
+                sessions.append(Session("codex", str(session_id), str(cwd or ""), title, int(updated or 0),
+                                        first=_clean(first) if _clean(first) != title else ""))
+        return sessions
+    finally:
+        connection.close()
+
+
+def _claude_sessions() -> list[Session]:
+    sessions: list[Session] = []
+    for path in (_claude_home() / "projects").glob("*/*.jsonl"):
+        if not UUID.match(path.stem):
+            continue
+        try:
+            with path.open("rb") as handle:
+                head = handle.read(HEAD_LIMIT)
+            updated_ms = int(path.stat().st_mtime * 1000)
+        except OSError:
+            continue
+        cwd = title = first = ""
+        for line in head.splitlines():
+            if b'"ai-title"' in line:
+                record = _json(line)
+                if isinstance(record.get("aiTitle"), str):
+                    title = record["aiTitle"]  # the last one wins
+            elif b'"type":"user"' in line and not first:
+                record = _json(line)
+                if record.get("type") == "user" and not record.get("isMeta"):
+                    first = _claude_user_text(record)
+            if not cwd and b'"cwd"' in line:
+                record = _json(line)
+                if isinstance(record.get("cwd"), str):
+                    cwd = record["cwd"]
+        title = _clean(title) or first
+        if title:
+            sessions.append(Session("claude", path.stem, cwd, title, updated_ms, str(path),
+                                     first=first if first != title else ""))
+    return sessions
+
+
+def _claude_user_text(record: dict) -> str:
+    message = record.get("message")
+    text = _blocks_text(message.get("content") if isinstance(message, dict) else None)
+    match = COMMAND_ARGS.search(text)  # a slash command: its arguments are the prompt
+    if match and match.group(1).strip():
+        text = match.group(1)
+    else:
+        name = COMMAND_NAME.search(text)
+        if name:
+            text = name.group(1)  # a slash command typed without arguments
+    if text.lstrip().startswith(NOISE):
+        return ""
+    return _clean(text)
+
+
+def _agy_sessions() -> list[Session]:
+    sessions: list[Session] = []
+    seen: set[str] = set()
+    for name in ANTIGRAVITY_DIRS:
+        database = _gemini_home() / name / "conversation_summaries.db"
+        if not database.is_file():
+            continue
+        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        try:
+            rows = connection.execute(
+                "SELECT conversation_id, title, preview, last_modified_time, workspace_uris, "
+                "parent_conversation_id FROM conversation_summaries"
+            )
+            for conversation_id, title, preview, modified, uris, parent in rows:
+                if conversation_id in seen or parent:
+                    continue  # a conversation with a parent belongs to a sub-agent
+                seen.add(conversation_id)
+                text = _clean(title) or _clean(preview)
+                if not text:
+                    continue
+                workspaces = _workspace_paths(uris)
+                sessions.append(Session("agy", str(conversation_id), workspaces[0] if workspaces else "",
+                                        text, _stamp_ms(modified)))
+        finally:
+            connection.close()
+    return sessions
+
+
+def _pi_sessions() -> list[Session]:
+    sessions: list[Session] = []
+    for path in _regular_files(_pi_sessions_dir()):
+        if not path.name.endswith((".jsonl", ".jsonl.zstd", ".jsonl.zst")):
+            continue
+        header: dict = {}
+        cwd = first = ""
+        consumed = 0
+        try:
+            for number, line in enumerate(_lines(path)):
+                consumed += len(line)
+                if number > 80 or consumed > HEAD_LIMIT:
+                    break
+                if number == 0:
+                    record = _json(line)
+                    if record.get("type") == "session":
+                        header, cwd = record, str(record.get("cwd") or "")
+                    continue
+                if b'"role":"user"' not in line:
+                    continue
+                record = _json(line)
+                message = record.get("message")
+                if record.get("type") == "message" and isinstance(message, dict) and message.get("role") == "user":
+                    first = _clean(_blocks_text(message.get("content")))
+                    if first:
+                        break
+        except OSError:
+            continue
+        if not first or not isinstance(header.get("id"), str):
+            continue
+        try:
+            updated_ms = int(path.stat().st_mtime * 1000)
+        except OSError:
+            continue
+        sessions.append(Session("pi", header["id"], cwd, first, updated_ms, str(path)))
+    return sessions
+
+
+DISCOVER = {
+    "grok": _grok_sessions,
+    "codex": _codex_sessions,
+    "claude": _claude_sessions,
+    "agy": _agy_sessions,
+    "pi": _pi_sessions,
+}
+
+
+# store locations -------------------------------------------------------------
+
+
+def _grok_home() -> Path:
+    return Path(os.environ.get("GROK_HOME", Path.home() / ".grok")).expanduser()
+
+
+def _claude_home() -> Path:
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(configured or Path.home() / ".claude").expanduser()
+
+
+def _codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")).expanduser()
+
+
+def _codex_database() -> Path | None:
+    found: list[tuple[int, Path]] = []
+    for path in _codex_home().glob("state_*.sqlite"):
+        suffix = path.stem.removeprefix("state_")
+        if path.is_file() and not path.is_symlink() and suffix.isdigit():
+            found.append((int(suffix), path))
+    return max(found)[1] if found else None
+
+
+def _gemini_home() -> Path:
+    return Path(os.environ.get("GEMINI_HOME", Path.home() / ".gemini")).expanduser()
+
+
+def _pi_home() -> Path:
+    return Path(os.environ.get("PI_CODING_AGENT_DIR", Path.home() / ".pi" / "agent")).expanduser()
+
+
+def _pi_sessions_dir() -> Path:
+    configured = os.environ.get("PI_CODING_AGENT_SESSION_DIR")
+    if configured:
+        return Path(configured).expanduser()
+    for settings in (Path.cwd() / ".pi" / "settings.json", _pi_home() / "settings.json"):
+        value = _read_json(settings).get("sessionDir")
+        if isinstance(value, str) and value.strip():
+            path = Path(value).expanduser()
+            return path if path.is_absolute() else Path.cwd() / path
+    return _pi_home() / "sessions"
+
+
+# text, time and paths --------------------------------------------------------
+
+
+def _json(line: bytes) -> dict:
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        return _json(path.read_bytes())
+    except OSError:
+        return {}
+
+
+def _lines(path: Path):
+    """Yield the lines of a transcript, decompressing zstd when needed."""
+    if path.name.endswith((".jsonl.zstd", ".jsonl.zst")):
+        process = subprocess.Popen(["zstd", "-dc", str(path)], stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL)
+        try:
+            yield from process.stdout
+        finally:
+            process.kill()
+            process.wait()
+    else:
+        with path.open("rb") as handle:
+            yield from handle
+
+
+def _regular_files(directory: Path):
+    if directory.is_dir():
+        for path in sorted(directory.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                yield path
+
+
+def _workspace_paths(raw: object) -> list[str]:
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text:
+        return []
+    if text[0] in "[{":
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        values = parsed if isinstance(parsed, list) else [parsed]
+        return [path for value in values if isinstance(value, str) for path in _workspace_paths(value)]
+    found = FILE_URI.findall(text) or ([text] if text.startswith("/") else [])
+    return [urllib.parse.unquote(urllib.parse.urlparse(item).path) for item in found]
+
+
+def _stamp_ms(value: object) -> int:
+    """Milliseconds since the epoch for an ISO timestamp; 0 when unusable."""
+    if not isinstance(value, str) or not value.strip():
+        return 0
+    try:
+        moment = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return 0
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return int(moment.timestamp() * 1000)
+
+
+def _clock(ms: int) -> str:
+    try:
+        return datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M") if ms > 0 else ""
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _under(path: str, root: Path) -> bool:
+    if not path or not os.path.isabs(path):
+        return False
+    candidate = Path(os.path.normpath(path))
+    root = Path(os.path.normpath(root))
+    if candidate == root or root in candidate.parents:
+        return True
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return False
+    return resolved == root or root in resolved.parents
+
+
+def _short(path: str) -> str:
+    home = os.path.expanduser("~")
+    if path == home:
+        return "~"
+    return "~" + path[len(home):] if path.startswith(home + "/") else path
+
+
+def _clean(text: object) -> str:
+    """A single printable line: no reminders, control characters or runs of blanks."""
+    if not isinstance(text, str) or not text:
+        return ""
+    text = text[: 4 * FULL_LIMIT]  # only the head of a message can end up in a title
+    text = INJECTED.sub(" ", text)
+    if not text.isprintable():
+        text = "".join(char if char.isprintable() else " " for char in text)
+    return " ".join(text.split())
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _blocks_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(block["text"] for block in content
+                         if isinstance(block, dict) and isinstance(block.get("text"), str))
+    return ""
+
+
+def _unwrap(text: str) -> str:
+    """What the user typed: grok wraps it in <user_query> and appends injected blocks."""
+    match = USER_QUERY.search(text)
+    return match.group(1) if match else INJECTED.sub(" ", text).strip()
+
+
+# picking and launching -------------------------------------------------------
+
+
+def _fit(text: str, width: int) -> str:
+    """Cut to at most `width` terminal columns, then pad to exactly that width."""
+    def size(char: str) -> int:
+        return 2 if unicodedata.east_asian_width(char) in "WF" else 1
+
+    kept: list[str] = []
+    used = 0
+    for char in text:
+        if used + size(char) > width:
+            break
+        kept.append(char)
+        used += size(char)
+    if len(kept) < len(text):
+        while kept and used > width - 1:
+            used -= size(kept.pop())
+        kept.append("…")
+        used += 1
+    return "".join(kept) + " " * (width - used)
+
+
+def _line(index: int, session: Session) -> str:
+    """Fields 2..5 draw two lines: agent, directory, time, then the title."""
+    agent = f"\x1b[1;{COLORS[session.agent]}m{session.agent:<6}\x1b[0m"
+    where = f"\x1b[90m{_fit(_short(session.cwd) or '?', DIR_LIMIT)}\x1b[0m"
+    clock = f"\x1b[90m{_clock(session.updated_ms)}\x1b[0m"
+    title = "\n" + _fit(session.title, TITLE_LIMIT)
+    return "\t".join((str(index), agent, where, clock, title, session.id,
+                      _cut(session.title, FULL_LIMIT), _cut(session.first, FULL_LIMIT)))
+
+
+def _pick(sessions: list[Session]) -> Session | None:
+    lines = "".join(_line(index, session) + "\0" for index, session in enumerate(sessions, 1))
+    try:
+        result = subprocess.run(FZF, input=lines, text=True, encoding="utf-8", stdout=subprocess.PIPE)
+    except OSError as error:
+        print(f"asw: fzf: {error.strerror or error} (is fzf installed?)", file=sys.stderr)
+        sys.exit(127)
+    if result.returncode != 0:  # 130: cancelled, 1: no match
+        return None
+    chosen = result.stdout.split("\0", 1)[0].split("\t", 1)[0].strip()
+    return sessions[int(chosen) - 1] if chosen.isdigit() and 0 < int(chosen) <= len(sessions) else None
+
+
+def _shell() -> str:
+    for shell in (os.environ.get("SHELL"), "/bin/zsh", "/bin/bash", "/bin/sh"):
+        if shell and os.path.exists(shell):
+            return shell
+    return "/bin/sh"
+
+
+def _launch(session: Session, extra: list[str]) -> int:
+    target = session.cwd or os.getcwd()
+    argv = session.argv(extra)
+    if shutil.which(argv[0]) is None:
+        print(f"asw: {argv[0]}: command not found on PATH", file=sys.stderr)
+        return 127
+    if not os.path.isdir(target):
+        print(f"asw: session directory no longer exists: {target}", file=sys.stderr)
+        return 1
+    try:
+        os.chdir(target)
+    except OSError as error:
+        print(f"asw: cannot enter {target}: {error.strerror}", file=sys.stderr)
+        return 1
+    print(f"asw: {session.agent} session {session.id} in {_short(target)}", file=sys.stderr)
+    try:
+        child = subprocess.Popen(argv)
+        while True:
+            try:
+                status = child.wait()
+                break
+            except KeyboardInterrupt:
+                continue  # the agent got the ctrl-c too; let it decide what to do
+        if status:
+            print(f"asw: {argv[0]} exited with status {status}", file=sys.stderr)
+        print(f"asw: now in a sub-shell in {_short(target)}; type exit to go back", file=sys.stderr)
+    except KeyboardInterrupt:
+        pass
+    except OSError as error:
+        print(f"asw: cannot run {argv[0]}: {error.strerror}", file=sys.stderr)
+        return 126
+    shell = _shell()
+    try:
+        os.execvp(shell, [shell, "-i"])
+    except OSError as error:
+        print(f"asw: cannot start {shell}: {error.strerror}", file=sys.stderr)
+        return 126
+    return 1  # unreachable: execvp replaces this process
+
+
+if __name__ == "__main__":
+    try:
+        status = main(sys.argv[1:])
+        sys.stdout.flush()
+    except BrokenPipeError:  # e.g. `asw -l | head`: leave quietly, like a SIGPIPE'd tool
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(141)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    sys.exit(status)

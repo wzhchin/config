@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+
+T=$(mktemp)
+
+ee ${T}
+if env | grep -i WAYLAND; then
+    cat "${T}" | wl-copy
+else
+    cat "${T}" | osc52
+fi
