@@ -120,6 +120,100 @@ to FALLBACK."
 
 ;;; Language server
 
+(defvar chin/jdtls-lombok-jar nil
+  "Path to `lombok.jar' passed to JDTLS via `-javaagent'.
+When nil, locate `lombok.jar' automatically from `LOMBOK_JAR', standard
+local directories, Maven (`~/.m2'), and Gradle caches.
+When set to a file path string, use that path exclusively.
+When set to `disable', do not load Lombok.")
+
+(defun chin/jdtls--readable-file-p (path)
+  "Return expanded PATH when it is an existing, readable regular file."
+  (when (and (stringp path) (not (string-empty-p path)))
+    (let ((expanded (expand-file-name path)))
+      (when (and (file-regular-p expanded) (file-readable-p expanded))
+        expanded))))
+
+(defun chin/jdtls--version-newer-p (left right)
+  "Return non-nil when version string LEFT is newer than RIGHT."
+  (condition-case nil
+      (version< right left)
+    (error (string< right left))))
+
+(defun chin/jdtls--find-maven-lombok-jar ()
+  "Return the newest Lombok JAR in the local Maven repository, or nil."
+  (let ((repo-dir (expand-file-name "~/.m2/repository/org/projectlombok/lombok"))
+        candidates)
+    (when (file-directory-p repo-dir)
+      (dolist (ver (directory-files repo-dir nil "\\`[^.]" t))
+        (let ((ver-dir (expand-file-name ver repo-dir)))
+          (when (file-directory-p ver-dir)
+            (when-let* ((jar (chin/jdtls--readable-file-p
+                              (expand-file-name (format "lombok-%s.jar" ver)
+                                                ver-dir))))
+              (push (cons ver jar) candidates)))))
+      (cdar (sort candidates
+                  (lambda (left right)
+                    (chin/jdtls--version-newer-p (car left) (car right))))))))
+
+(defun chin/jdtls--find-gradle-lombok-jar ()
+  "Return the newest Lombok JAR in the local Gradle cache, or nil."
+  (let* ((gradle-home (or (getenv "GRADLE_USER_HOME")
+                          (expand-file-name "~/.gradle")))
+         (cache-dir (expand-file-name
+                     "caches/modules-2/files-2.1/org.projectlombok/lombok"
+                     gradle-home))
+         candidates)
+    (when (file-directory-p cache-dir)
+      (dolist (ver (directory-files cache-dir nil "\\`[^.]" t))
+        (let ((ver-dir (expand-file-name ver cache-dir))
+              found)
+          (when (file-directory-p ver-dir)
+            (dolist (hash (directory-files ver-dir nil "\\`[^.]" t))
+              (unless found
+                (let ((hash-dir (expand-file-name hash ver-dir)))
+                  (when (file-directory-p hash-dir)
+                    (setq found (chin/jdtls--readable-file-p
+                                 (expand-file-name (format "lombok-%s.jar" ver)
+                                                   hash-dir)))))))
+            (when found
+              (push (cons ver found) candidates)))))
+      (cdar (sort candidates
+                  (lambda (left right)
+                    (chin/jdtls--version-newer-p (car left) (car right))))))))
+
+(defun chin/jdtls-find-lombok-jar ()
+  "Locate the Lombok JAR to pass to JDTLS via `-javaagent', or nil."
+  (cond
+   ((eq chin/jdtls-lombok-jar 'disable)
+    nil)
+   ((stringp chin/jdtls-lombok-jar)
+    (or (chin/jdtls--readable-file-p chin/jdtls-lombok-jar)
+        (progn
+          (message "JDTLS: configured Lombok JAR not found: %s"
+                   chin/jdtls-lombok-jar)
+          nil)))
+   (t
+    (let ((env-jar (getenv "LOMBOK_JAR")))
+      (if (and env-jar (not (string-empty-p env-jar)))
+          (or (chin/jdtls--readable-file-p env-jar)
+              (progn
+                (message "JDTLS: LOMBOK_JAR not found: %s" env-jar)
+                nil))
+        (let ((data-root (or (getenv "XDG_DATA_HOME")
+                             (expand-file-name "~/.local/share")))
+              (cache-root (or (getenv "XDG_CACHE_HOME")
+                              (expand-file-name "~/.cache"))))
+          (or (cl-some #'chin/jdtls--readable-file-p
+                       (list (expand-file-name "jdtls/lombok.jar" data-root)
+                             (expand-file-name "java/lombok.jar" data-root)
+                             (expand-file-name "jdtls/lombok.jar" cache-root)
+                             "/usr/share/java/lombok/lombok.jar"
+                             "/usr/share/java/lombok.jar"
+                             "/usr/share/java/jdtls/lombok.jar"))
+              (chin/jdtls--find-maven-lombok-jar)
+              (chin/jdtls--find-gradle-lombok-jar))))))))
+
 (defun chin/jdtls-contact (_interactive project)
   "Return the Eglot contact spec for Java in PROJECT."
   (cond
@@ -135,8 +229,12 @@ to FALLBACK."
                       (format "jdtls/%s-%s"
                               (if (string-empty-p name) "root" name)
                               hash)
-                      cache-root)))
-      `("jdtls" "-data" ,data-dir
+                      cache-root))
+           (lombok-jar (chin/jdtls-find-lombok-jar)))
+      `("jdtls"
+        ,@(when lombok-jar
+            (list (concat "--jvm-arg=-javaagent:" lombok-jar)))
+        "-data" ,data-dir
         :initializationOptions
         (:extendedClientCapabilities (:classFileContentsSupport t)))))
    ((executable-find "java-language-server")
