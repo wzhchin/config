@@ -208,7 +208,7 @@ Keep the selected faces transparent on TTY frames."
 ;; These variables are consumed directly at runtime; `setopt' only adds an
 ;; unnecessary Custom load to startup.
 (setq use-short-answers t
-      vc-follow-symlinks 'ask)
+      vc-follow-symlinks 'nil)
 
 ;;; Encoding
 (when (fboundp 'set-charset-priority)

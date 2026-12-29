@@ -29,8 +29,9 @@
   :demand t
   :preface
   (defun chin/enable-corfu-in-file-buffer ()
-    "Enable Corfu in programming buffers that visit a file."
-    (when buffer-file-name
+    "Enable Corfu in writable programming buffers that visit a file."
+    (when (and buffer-file-name
+               (not buffer-read-only))
       (corfu-mode 1)))
   :hook (prog-mode . chin/enable-corfu-in-file-buffer)
   :config
@@ -51,8 +52,9 @@
   :demand t
   :preface
   (defun chin/enable-eglot-in-file-buffer ()
-    "Start Eglot in programming buffers that visit a file."
-    (when buffer-file-name
+    "Start Eglot in programming buffers that visit a local file."
+    (when (and buffer-file-name
+               (file-name-absolute-p buffer-file-name))
       (eglot-ensure)))
   :hook (prog-mode . chin/enable-eglot-in-file-buffer)
   :config
@@ -61,6 +63,7 @@
         eglot-events-buffer-config '(:size 0 :format short)
         eglot-report-progress nil
         eglot-code-action-indications nil
+        eglot-extend-to-xref t
         eglot-max-file-watches 5000)
   ;; On-type format is per-keystroke RPC.  Tree-sitter already fontifies.
   ;; Emacs 31 auto-enables inlay hints and semantic tokens on manage.
@@ -92,6 +95,8 @@
           (dolist (mode modes)
             (when (eq major-mode (if (consp mode) (car mode) mode))
               (throw 'configured t))))))))
+
+(require 'chin-jdtls)
 
 ;;; Navigation and keys
 
