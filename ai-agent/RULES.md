@@ -12,5 +12,7 @@
 
 - Talk to me ELI5 by default and go deeper if I ask.
 
+- While implementing a feature, keep track of the taste and design decisions you encounter that weren't mentioned in my prompt. At the end, list those decisions for me along with the other options you considered for each.
+
 - Make NO mistakes.
 
