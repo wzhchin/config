@@ -1,31 +1,9 @@
 ########################################
 ### Languages Settings
 ########################################
-## Go Settings
-export GOPROXY=https://proxy.golang.com.cn,direct
-
-## Python Settings
-export PIP_CACHE_DIR=$CHIN_CACHE_DIR/.pip-cache
-
-## Node Settings
-# pnpm
-export PNPM_HOME="$HOME/.local/share/pnpm"
-# pnpm end
-
-
-## Rust Settings
 export RUSTUP_DIST_SERVER="https://rsproxy.cn"
 export RUSTUP_UPDATE_ROOT="https://rsproxy.cn/rustup"
 [ -d ~/.cargo/bin ] && export PATH="$HOME/.cargo/bin:$PATH"
-
-## Android
-export ANDROID_HOME="$HOME/Android/Sdk"
-### unset this
-unset ANDROID_SDK_ROOT
-[ -d "$ANDROID_HOME" ] && [ -d "$ANDORID_HOME/ndk" ] && export NDK_HOME="$ANDROID_HOME/ndk/$(ls -1 $ANDROID_HOME/ndk)"
-
-
-[ -d "/opt/android-studio/jbr" ] && export IDEA_HOME=/opt/android-studio/jbr
 
 ########################################
 ### Tool Settings
