@@ -517,6 +517,14 @@ binds {
     Mod+F5 allow-when-locked=true { spawn "brightnessctl" "s" "+10%"; }
     Mod+F4 allow-when-locked=true { spawn "brightnessctl" "s" "10%-"; }
 
+    XF86TouchpadToggle repeat=false { toggle-touchpad; }
+
+    // Tap Mod by itself to open the Overview.
+    // Other Mod+key binds still work: this only fires if nothing else was pressed.
+    Mod {
+        release { toggle-overview; }
+    }
+
     Mod+Shift+Q { close-window; }
 
     Mod+Left  { focus-column-left; }
@@ -587,6 +595,9 @@ binds {
     // Alternatively, there are commands to move just a single window:
     // Mod+Ctrl+Page_Down { move-window-to-workspace-down; }
     // ...
+
+    Mod+Ctrl+Shift+Page_Down { move-column-to-new-workspace-below; }
+    Mod+Ctrl+Shift+Page_Up   { move-column-to-new-workspace-above; }
 
     Mod+Shift+Page_Down { move-workspace-down; }
     Mod+Shift+Page_Up   { move-workspace-up; }
